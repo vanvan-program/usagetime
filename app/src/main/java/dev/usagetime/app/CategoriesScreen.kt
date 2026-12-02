@@ -48,16 +48,13 @@ internal fun CategoriesScreen(model: UsageModel, onPickPeriod: () -> Unit) {
     var editingApp by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(enabled = managing) { managing = false }
     val activeFilter = filter
-    val apps = remember(report?.apps, assignments, activeFilter, query, model.labelRevision, managing) {
-        if (!managing) emptyList() else UsagePresentation.filterAndSortApps(
-            apps = report?.apps.orEmpty().filter {
-                activeFilter == null || UsageInsights.categoryFor(it.app, assignments) == activeFilter
-            },
-            query = query,
-            sortByName = false,
-            label = model::label
-        )
-    }
+    val apps = if (managing) {
+        val categoryApps = remember(report?.apps, assignments, activeFilter) {
+            val all = report?.apps.orEmpty()
+            if (activeFilter == null) all else all.filter { UsageInsights.categoryFor(it.app, assignments) == activeFilter }
+        }
+        rememberMatchingApps(model, categoryApps, query, sortByName = false)
+    } else emptyList()
     editingApp?.let { pkg -> CategoryDialog(model, pkg, onDismiss = { editingApp = null }) }
 
     key(managing) {

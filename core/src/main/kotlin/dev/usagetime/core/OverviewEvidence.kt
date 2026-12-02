@@ -52,15 +52,69 @@ object OverviewEvidence {
         val slots = hourSlots(window, zone)
         val pieces = Array(slots.size) { ArrayList<UsageSlice>() }
         val coverage = reliableCoverage.filter { it.reliable && it.start < window.end && it.end > window.start }
+        var exclusive = coverage.isEmpty()
+        var lastEnd = Long.MIN_VALUE
         for (slice in slices) {
             if (slice.metric != metric || slice.end <= window.start || slice.start >= window.end) continue
+            if (slice.start < lastEnd) exclusive = false
+            lastEnd = slice.end
             var index = slots.binarySearch { slot ->
                 when { slot.end <= slice.start -> -1; slot.start > slice.start -> 1; else -> 0 }
             }
             if (index < 0) index = -index - 1
             while (index < slots.size && slots[index].start < slice.end) pieces[index++].add(slice)
         }
-        return slots.mapIndexed { index, slot -> hourPoint(slot, pieces[index], coverage, includeConfirmed) }
+        return slots.mapIndexed { index, slot ->
+            if (exclusive) exclusiveHour(slot, pieces[index], includeConfirmed)
+            else hourPoint(slot, pieces[index], coverage, includeConfirmed)
+        }
+    }
+
+    private fun UsageSlice.isSettled(): Boolean = !provisional &&
+        (evidence == Evidence.CONFIRMED || evidence == Evidence.INFERRED && app != null)
+
+    private fun UsageSlice.flags(): Int {
+        val grade = when (evidence) {
+            Evidence.CONFIRMED -> CONFIRMED
+            Evidence.INFERRED -> INFERRED or UNKNOWN
+            Evidence.UNKNOWN -> UNKNOWN
+            Evidence.LEGACY -> 0
+        }
+        return if (provisional) grade or OPEN or UNKNOWN else grade
+    }
+
+    private fun MutableList<ObservedSpan>.addSpan(start: Long, end: Long, apps: Int) {
+        val preceding = lastOrNull()
+        if (preceding != null && preceding.endOffset == start && preceding.activeApps == apps) {
+            this[lastIndex] = preceding.copy(endOffset = end)
+        } else {
+            add(ObservedSpan(start, end, apps))
+        }
+    }
+
+    // Primary usage is normally stored in chronological, non-overlapping intervals.
+    // Each such interval alone determines the observed time and app count at its offsets.
+    private fun exclusiveHour(slot: Window, slices: List<UsageSlice>, includeConfirmed: Boolean): EvidencePoint {
+        val spans = ArrayList<ObservedSpan>()
+        var recorded = 0L
+        var comparable = 0L
+        var total = 0L
+        var mask = 0
+        for (slice in slices) {
+            val start = maxOf(slot.start, slice.start) - slot.start
+            val end = minOf(slot.end, slice.end) - slot.start
+            val duration = end - start
+            recorded += duration
+            mask = mask or slice.flags()
+            if (slice.isSettled()) {
+                val counted = slice.app != null && (slice.evidence == Evidence.INFERRED || includeConfirmed)
+                comparable += duration
+                if (counted) total += duration
+                spans.addSpan(start, end, if (counted) 1 else 0)
+            }
+        }
+        return EvidencePoint(slot, mask, if (total > 0 || comparable == slot.duration) total else null,
+            hourly = true, hasRecord = recorded > 0, hasGap = recorded < slot.duration, spans = spans)
     }
 
     private enum class Source { SETTLED, UNCERTAIN, COVERAGE }
@@ -77,17 +131,11 @@ object OverviewEvidence {
         }
         var mask = 0
         for(slice in slices){
-            val settled = !slice.provisional && (slice.evidence==Evidence.CONFIRMED || slice.evidence==Evidence.INFERRED && slice.app!=null)
+            val settled = slice.isSettled()
             val counted = settled && (slice.evidence==Evidence.INFERRED || includeConfirmed)
             val key = if(counted && slice.app!=null)slice.app to slice.evidence else null
             add(slice.start,slice.end,if(settled)Source.SETTLED else Source.UNCERTAIN,key)
-            mask = mask or when(slice.evidence){
-                Evidence.CONFIRMED -> CONFIRMED
-                Evidence.INFERRED -> INFERRED or UNKNOWN
-                Evidence.UNKNOWN -> UNKNOWN
-                Evidence.LEGACY -> 0
-            }
-            if(slice.provisional)mask = mask or OPEN or UNKNOWN
+            mask = mask or slice.flags()
         }
         for(record in coverage)add(record.start,record.end,Source.COVERAGE,null)
         edges.sortBy { it.offset }
@@ -105,10 +153,7 @@ object OverviewEvidence {
                 if(counts[Source.SETTLED.ordinal]>0 || counts[Source.COVERAGE.ordinal]>0 && counts[Source.UNCERTAIN.ordinal]==0){
                     comparable+=length
                     total+=length*active.size
-                    val preceding=spans.lastOrNull()
-                    if(preceding!=null && preceding.endOffset==last && preceding.activeApps==active.size){
-                        spans[spans.lastIndex]=preceding.copy(endOffset=edge.offset)
-                    }else spans.add(ObservedSpan(last,edge.offset,active.size))
+                    spans.addSpan(last, edge.offset, active.size)
                 }
             }
             counts[edge.source.ordinal]+=edge.delta

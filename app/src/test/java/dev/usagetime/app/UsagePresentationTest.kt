@@ -62,23 +62,24 @@ class UsagePresentationTest {
             AppTotal("tv.danmaku.bili", 200_000L),
             AppTotal("com.example.Alpha", 100_000L)
         )
-        assertEquals(
-            apps.map { it.app },
-            UsagePresentation.filterAndSortApps(apps, "", false) { labels[it] ?: it }.map { it.app }
-        )
+        var reads = 0
+        val byDuration = UsagePresentation.SearchableApps(apps, false) { reads++; labels.getValue(it) }
+        val byName = UsagePresentation.SearchableApps(apps, true) { reads++; labels.getValue(it) }
+        assertEquals(apps.map { it.app }, byDuration.matching("").map { it.app })
         assertEquals(
             listOf("tv.danmaku.bili", "com.tencent.mm", "com.example.Alpha"),
-            UsagePresentation.filterAndSortApps(apps, "", true) { labels[it] ?: it }.map { it.app }
+            byName.matching("").map { it.app }
         )
         assertEquals(
             listOf("com.example.Alpha"),
-            UsagePresentation.filterAndSortApps(apps, "alpha", false) { labels[it] ?: it }.map { it.app }
+            byDuration.matching("alpha").map { it.app }
         )
         assertEquals(
             listOf("com.tencent.mm"),
-            UsagePresentation.filterAndSortApps(apps, "微信", false) { labels[it] ?: it }.map { it.app }
+            byDuration.matching("微信").map { it.app }
         )
-        assertTrue(UsagePresentation.filterAndSortApps(apps, "不存在", false) { labels[it] ?: it }.isEmpty())
+        assertTrue(byName.matching("不存在").isEmpty())
+        assertEquals(apps.size * 2, reads)
     }
 
     @Test fun compareAppDeltasIncludesAddedRemovedAndSortsByMagnitude() {

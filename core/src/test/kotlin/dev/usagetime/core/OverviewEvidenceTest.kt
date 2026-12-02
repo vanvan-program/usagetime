@@ -144,4 +144,27 @@ class OverviewEvidenceTest {
         assertFalse(rows[1].hasRecord)
         assertTrue(rows[1].hasGap)
     }
+
+    @Test fun orderedDetailMatchesShuffledImportsForClippedAndAdjacentEvidence() {
+        val window = Window(100, 2 * hour + 100)
+        val rows = listOf(
+            slice(0, hour - 50, Evidence.CONFIRMED, "a"),
+            slice(hour - 50, hour + 100, Evidence.INFERRED, "b"),
+            slice(hour + 100, hour + 150, Evidence.INFERRED, "c"),
+            slice(hour + 150, hour + 160, Evidence.UNKNOWN, null, true),
+            slice(2 * hour, 2 * hour + 200, Evidence.CONFIRMED, null)
+        )
+        for (mode in UsageMetric.entries) {
+            val input = rows.map { it.copy(metric = mode) }
+            for (includeConfirmed in listOf(false, true)) {
+                val sorted = OverviewEvidence.hours(window, zone, mode, input, includeConfirmed)
+                val shuffled = OverviewEvidence.hours(window, zone, mode, input.reversed(), includeConfirmed)
+                assertEquals(shuffled, sorted)
+                assertEquals(listOf(if (includeConfirmed) hour - 100 else 50L, 150L, 0L), sorted.map { it.value })
+                assertEquals(listOf(ObservedSpan(0, 150, 1)), sorted[1].spans)
+                assertTrue(sorted[1].hasGap)
+                assertFalse(sorted[2].hasGap)
+            }
+        }
+    }
 }

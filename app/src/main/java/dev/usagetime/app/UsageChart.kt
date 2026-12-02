@@ -156,9 +156,12 @@ fun UsageChart(
         if (count <= 7 && density.fontScale <= 1.2f) (0 until count).toList()
         else listOf(0, count / 3, count * 2 / 3, count - 1).distinct()
     }
+    val readings = remember(left, right, now, leftCaptions) {
+        ChartReadings(left, right, now, leftCaptions)
+    }
 
     Column {
-        FloatingChartReading(left, right, selection, count, now, leftCaptions)
+        FloatingChartReading(readings, selection, count)
         Spacer(Modifier.height(4.dp))
         Box(
             Modifier
@@ -166,9 +169,9 @@ fun UsageChart(
                 .height(154.dp)
                 .semantics {
                     val index = selection.intValue
-                    val (label, value) = pointText(left.getOrNull(index), right?.getOrNull(index), right != null, now,leftCaptions)
+                    val point = readings[index]
                     val style = if (line) "折线图" else "柱状图"
-                    contentDescription = "${style}。${label}，${value}。点击或滑动查看各时段。"
+                    contentDescription = "${style}。${point.label}，${point.description}。点击或滑动查看各时段。"
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         index.toFloat(),
                         0f..(count - 1).toFloat(),
@@ -400,46 +403,64 @@ private fun chartValue(bucket: Bucket?, now: Long?, captions: Map<Long, String> 
     else -> "未记录"
 }
 
+private class PointReading(val label: String, val current: String, val prior: String?) {
+    val description = if (prior == null) current else "统计 $current  ·  对照 $prior"
+}
+
+private fun formatPoint(left: Bucket?, right: Bucket?, comparing: Boolean, now: Long?, captions: Map<Long, String>) =
+    PointReading(
+        left?.label ?: right?.label.orEmpty(), chartValue(left, now, captions),
+        if (comparing) chartValue(right, now) else null
+    )
+
 internal fun pointText(left: Bucket?, right: Bucket?, comparing: Boolean, now: Long?, leftCaptions: Map<Long,String> = emptyMap()): Pair<String, String> {
-    val label = left?.label ?: right?.label.orEmpty()
-    val current = chartValue(left, now, leftCaptions)
-    return label to if (comparing) "统计 ${current}  ·  对照 ${chartValue(right, now)}" else current
+    val point = formatPoint(left, right, comparing, now, leftCaptions)
+    return point.label to point.description
+}
+
+/** The readout and accessibility node share a bounded cache, populated only for selected buckets. */
+private class ChartReadings(
+    private val left: List<Bucket>, private val right: List<Bucket>?,
+    private val now: Long?, private val captions: Map<Long, String>
+) {
+    private val recent = object : LinkedHashMap<Int, PointReading>(32, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, PointReading>?) = size > 32
+    }
+
+    operator fun get(index: Int): PointReading = recent.getOrPut(index) {
+        formatPoint(left.getOrNull(index), right?.getOrNull(index), right != null, now, captions)
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FloatingChartReading(
-    left: List<Bucket>, right: List<Bucket>?, selection: MutableIntState, count: Int,
-    now: Long?, leftCaptions: Map<Long, String>
+    readings: ChartReadings, selection: MutableIntState, count: Int
 ) {
     val index = selection.intValue
-    val current = left.getOrNull(index)
-    val reference = right?.getOrNull(index)
-    val label = current?.label ?: reference?.label.orEmpty()
-    val reading = remember(current, now, leftCaptions) { chartValue(current, now, leftCaptions) }
+    val point = readings[index]
     val colors = hindsightColors()
     val shape = RoundedCornerShape(9.dp)
     Layout(
         modifier = Modifier.fillMaxWidth(),
         content = {
-            if (right == null) {
+            if (point.prior == null) {
                 Text(
-                    "$label · $reading",
+                    "${point.label} · ${point.current}",
                     Modifier.background(colors.accentSoft, shape).border(1.dp, colors.accent.copy(alpha = .18f), shape)
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.accentDeep
                 )
             } else {
-                val prior = remember(reference, now) { chartValue(reference, now) }
                 FlowRow(
                     Modifier.background(colors.cardElevated, shape).border(1.dp, colors.border, shape)
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(label, color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
-                    ChartReadingDot(colors.accent, reading)
-                    ChartReadingDot(colors.peach, prior)
+                    Text(point.label, color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
+                    ChartReadingDot(colors.accent, point.current)
+                    ChartReadingDot(colors.peach, point.prior)
                 }
             }
         }

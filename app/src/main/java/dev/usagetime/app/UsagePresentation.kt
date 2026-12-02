@@ -49,18 +49,16 @@ internal object UsagePresentation {
         }
     }
 
-    fun filterAndSortApps(
-        apps: List<AppTotal>,
-        query: String,
-        sortByName: Boolean,
-        label: (String) -> String
-    ): List<AppTotal> {
-        val filtered = if (query.isEmpty()) {
-            apps
-        } else {
-            apps.filter { label(it.app).contains(query, ignoreCase = true) || it.app.contains(query, ignoreCase = true) }
+    class SearchableApps(apps: List<AppTotal>, sortByName: Boolean, label: (String) -> String) {
+        private val names = apps.associate { it.app to label(it.app) }
+        private val ordered = if (sortByName) apps.sortedBy { names.getValue(it.app) } else apps
+
+        fun matching(query: String): List<AppTotal> {
+            if (query.isEmpty()) return ordered
+            return ordered.filter {
+                names.getValue(it.app).contains(query, ignoreCase = true) || it.app.contains(query, ignoreCase = true)
+            }
         }
-        return if (sortByName) filtered.sortedBy { label(it.app) } else filtered
     }
 
     fun compareAppDeltas(

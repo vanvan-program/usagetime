@@ -80,7 +80,11 @@ class UsageFlowTest {
     @Test fun summaryTabsKeepTheRenderedReportAndDateArrowsStillReload() {
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
         compose.runOnIdle { model.useDemo(true) }
-        compose.waitUntil(10_000) { model.display.report != null && !model.computing && !model.busy }
+        // Today's demo can legitimately be empty before the first sample of the day.
+        compose.onNodeWithText("30天").performClick()
+        compose.waitUntil(10_000) {
+            model.selection.period == Period.DAYS30 && model.display.report != null && !model.computing && !model.busy
+        }
         val shared = compose.runOnIdle { model.display }
         assertTrue(shared.report!!.total > 0)
 

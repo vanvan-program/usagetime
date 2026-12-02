@@ -144,6 +144,17 @@ private data class RecordingNotice(
 )
 
 @Composable
+internal fun rememberMatchingApps(
+    model: UsageModel, apps: List<AppTotal>, query: String, sortByName: Boolean
+): List<AppTotal> {
+    if (!sortByName && query.isEmpty()) return apps
+    val index = remember(model, apps, model.labelRevision, sortByName) {
+        UsagePresentation.SearchableApps(apps, sortByName, model::label)
+    }
+    return remember(index, query) { index.matching(query) }
+}
+
+@Composable
 internal fun StatisticsScreen(
     model: UsageModel,
     onGrant: () -> Unit,
@@ -158,14 +169,9 @@ internal fun StatisticsScreen(
     LaunchedEffect(s.page, s.detail, s.app) {
         listState.scrollToItem(0)
     }
-    val apps = remember(r?.apps, s.query, s.nameSort, s.page, model.labelRevision) {
-        if (s.page != 1 || s.detail) r?.apps.orEmpty() else UsagePresentation.filterAndSortApps(
-            apps = r?.apps.orEmpty(),
-            query = s.query,
-            sortByName = s.nameSort && s.page == 1,
-            label = model::label
-        )
-    }
+    val apps = if (s.page == 1 && !s.detail) {
+        rememberMatchingApps(model, r?.apps.orEmpty(), s.query, s.nameSort)
+    } else r?.apps.orEmpty()
     val reversedBuckets = remember(r?.buckets, s.detail) { if (s.detail) r?.buckets.orEmpty().asReversed() else emptyList() }
 
     LazyColumn(
