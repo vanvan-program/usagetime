@@ -10,7 +10,7 @@ class UsageWorker(context:Context,params:WorkerParameters):CoroutineWorker(conte
         val app=applicationContext as UsageTimeApplication
         app.startupWorkGate.awaitReportIfLaunching()
         val store=app.store
-        if(store.recording)store.collect()
+        if (store.recording && store.collect() == COLLECTION_SAVED) store.prepareTodayPreview()
         dev.usagetime.app.UsageWidgetProvider.requestUpdate(applicationContext)
         Result.success()
     }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:SyncUnavailable){Result.retry()}catch(_:SecurityException){Result.success()}catch(_:Exception){if(runAttemptCount<3)Result.retry()else Result.failure()}

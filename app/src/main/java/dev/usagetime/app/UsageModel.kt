@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.usagetime.app.data.Records
 import dev.usagetime.app.data.CategoryPreferences
+import dev.usagetime.app.data.COLLECTION_SAVED
 import dev.usagetime.app.sync.DesktopDataSettings
 import dev.usagetime.app.sync.DesktopSync
 import dev.usagetime.core.*
@@ -181,7 +182,25 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         }.onFailure{missingIcons.put(pkg,true)}.getOrNull()
     }
     fun refresh()=refresh(waitForReportFrame=false)
-    internal fun refreshOnResume()=refresh(waitForReportFrame=display.report==null)
+    internal fun refreshOnResume() {
+        val clock = wallClock()
+        val lastCollection = store.lastCollectionElapsed
+        if (selection.isReportPage && display.report != null && !reportRequests.isRunning &&
+            loadError == null && syncError == null && permitted && store.permitted() && recording &&
+            !demo && zone == ZoneId.systemDefault() && Dates.date(clock, zone) == observedToday &&
+            clock - now in 0L until 60_000L && lastCollection != null &&
+            android.os.SystemClock.elapsedRealtime() - lastCollection in 0L until 60_000L) return
+        refresh(waitForReportFrame = display.report == null)
+    }
+
+    internal fun savedTodayPreview(): dev.usagetime.app.data.TodayPreview? {
+        val s = selection
+        if (demo || !permitted || s.page != 0 || s.detail || s.period != Period.TODAY) return null
+        val clock = wallClock()
+        val currentZone = ZoneId.systemDefault()
+        if (s.anchor != Dates.date(clock, currentZone)) return null
+        return store.todayPreview.read(clock, currentZone, s.metric, s.legacy, showConfirmed)
+    }
 
     private fun refresh(waitForReportFrame:Boolean){
         if(refreshJob?.isActive==true)return
@@ -200,7 +219,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
                     // Keep a fallback for windows that are detached or no longer producing frames.
                     withTimeoutOrNull(200L){awaitFrame();awaitFrame()}
                 }
-                if(!demo){val text=store.collect(foreground=true);if(permitted&&recording&&text!="已保存最新记录")message=text}
+                if(!demo){val text=store.collect(foreground=true);if(permitted&&recording&&text!=COLLECTION_SAVED)message=text}
             }
             catch(e:CancellationException){throw e}
             catch(e:Exception){syncError="补记失败：${e.message?:e.javaClass.simpleName}";message=syncError}
@@ -254,8 +273,12 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         val s=selection
         reportSelection=s
         val requestedAt=android.os.SystemClock.elapsedRealtimeNanos()
+        val previewGeneration = store.todayPreview.generation
         reportRequests.submit(load={loadDisplay(s,isDemo,clock,z,includeConfirmed)}){result->
             display=result;zone=z;loadError=null
+            if (!isDemo && s.page == 0 && !s.detail && s.period == Period.TODAY && s.anchor == today) {
+                result.report?.let { store.todayPreview.save(it, z, s.metric, s.legacy, includeConfirmed, previewGeneration) }
+            }
             pendingDraw=result;drawRequestedAt=requestedAt;lastCpuDrawMillis=null
             lastLoadMillis=(android.os.SystemClock.elapsedRealtimeNanos()-requestedAt)/1_000_000.0
         }

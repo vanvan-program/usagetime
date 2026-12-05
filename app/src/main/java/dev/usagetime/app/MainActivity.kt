@@ -402,7 +402,11 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                                         s.page == 5 && model.showDesktopData -> DesktopUsageScreen()
                                         !model.permitted && !model.demo && model.display.first == null ->
                                             PermissionScreen(model, onGrant = openUsageAccess)
-                                        loadingReport -> ReportLoadingSkeleton()
+                                        loadingReport -> {
+                                            val preview = model.savedTodayPreview()
+                                            if (preview == null) ReportLoadingSkeleton()
+                                            else SavedTodaySummary(preview, if (s.legacy) "旧版累计" else s.metric.label)
+                                        }
                                         s.page == 4 -> CategoriesScreen(model, onPickPeriod)
                                         s.page == 2 -> CompareScreen(model)
                                         else -> StatisticsScreen(model, openUsageAccess, showDiagnostics, onPickPeriod)

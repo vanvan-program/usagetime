@@ -10,6 +10,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 
+private const val COLLECTION_INTERVAL_MINUTES = 30L
+
 internal class UsageWorkScheduler(
     private val enqueuePeriodic: () -> Unit,
     private val enqueueCatchUp: () -> Unit,
@@ -28,9 +30,17 @@ internal class UsageWorkScheduler(
 // Keep Android construction outside the coordinator so routing can run on a plain JVM.
 internal fun usageWorkScheduler(context: Context) = UsageWorkScheduler(
     enqueuePeriodic = {
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            "save-usage", ExistingPeriodicWorkPolicy.KEEP, periodicUsageRequest(),
-        )
+        val prefs = context.getSharedPreferences("usage-work", Context.MODE_PRIVATE)
+        val migrate = prefs.getLong("period-minutes", 0) != COLLECTION_INTERVAL_MINUTES
+        val policy = if (migrate) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP
+        val result = WorkManager.getInstance(context)
+            .enqueueUniquePeriodicWork("save-usage", policy, periodicUsageRequest()).result
+        if (migrate) result.addListener({
+            // Keep the original cadence on later launches. Retry a failed migration on the next one.
+            if (runCatching { result.get() }.isSuccess) {
+                prefs.edit().putLong("period-minutes", COLLECTION_INTERVAL_MINUTES).apply()
+            }
+        }, context.mainExecutor)
     },
     enqueueCatchUp = {
         // KEEP coalesces broadcasts without replacing a running collection.
@@ -41,7 +51,7 @@ internal fun usageWorkScheduler(context: Context) = UsageWorkScheduler(
 )
 
 internal fun periodicUsageRequest() =
-    PeriodicWorkRequestBuilder<UsageWorker>(6, TimeUnit.HOURS)
+    PeriodicWorkRequestBuilder<UsageWorker>(COLLECTION_INTERVAL_MINUTES, TimeUnit.MINUTES)
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES).build()
 
 internal fun catchUpUsageRequest() =

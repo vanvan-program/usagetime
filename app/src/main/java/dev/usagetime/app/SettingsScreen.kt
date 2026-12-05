@@ -80,7 +80,7 @@ internal fun SettingsScreen(
             HindsightDivider()
             SettingRow(
                 title = "自动补记",
-                subtitle = "约每 6 小时保存，打开时补记",
+                subtitle = "后台约每 30 分钟补记，实际时间由系统调度",
                 trailing = {
                     Switch(
                         checked = model.recording,
@@ -96,6 +96,8 @@ internal fun SettingsScreen(
                 subtitleColor = if (model.permitted) c.success else c.warning,
                 onClick = onPermission
             )
+            HindsightDivider()
+            BackgroundSettingsRows { model.message = "请在系统设置中打开用时记的应用信息" }
         }
 
         SectionLabel("电脑数据")

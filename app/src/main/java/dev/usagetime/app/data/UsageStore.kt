@@ -30,6 +30,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+internal const val COLLECTION_SAVED = "已保存最新记录"
+
 @Entity(tableName="intervals", primaryKeys=["app","start","end"], indices=[Index("start"),Index("end")])
 data class SavedInterval(val app:String,val start:Long,val end:Long)
 @Entity(tableName="coverage", primaryKeys=["start","end"], indices=[Index("end")])
@@ -120,7 +122,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
     val reportRevision:kotlinx.coroutines.flow.StateFlow<Long> get()=revision
     // Clear memory cache under mutex before writes; bump UI revision only after the write commits.
     private fun clearReportCache(){reportCache.clear()}
-    private fun publishReportRevision(){reportCache.clear();revision.value=revision.value+1}
+    private fun publishReportRevision(){reportCache.clear();todayPreview.clear();revision.value=revision.value+1}
     /** Drop only reports whose window can include data at or after [from]; untouched history stays cached. */
     private fun invalidateReportsFrom(from:Long){
         reportCache.invalidateWhere{it.window.end>from}
@@ -136,6 +138,26 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         }}
     private val preferences=context.getSharedPreferences(if(databaseName=="usage-history.db")"usage-settings"else"usage-settings-$databaseName",Context.MODE_PRIVATE)
     private val categoryPreferences=CategoryPreferences(context,if(databaseName=="usage-history.db")"usage-categories"else"usage-categories-$databaseName")
+    internal val todayPreview = TodayPreviewCache(preferences)
+    @Volatile internal var lastCollectionElapsed: Long? = null
+        private set
+
+    internal suspend fun prepareTodayPreview() {
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val window = Dates.window(Period.TODAY, now, zone, now)
+        val metric = UsageMetric.entries.firstOrNull { it.name == preferences.getString("widget-metric", "") }
+            ?: UsageMetric.PRIMARY
+        val legacy = preferences.getBoolean("widget-legacy", false)
+        val confirmed = preferences.getBoolean("show-confirmed", false)
+        val version = revision.value
+        val generation = todayPreview.generation
+        val report = if (legacy) aggregateLegacy(window, zone, Grain.HOUR, null)
+            else aggregate(window, zone, Grain.HOUR, metric, null, confirmed)
+        mutex.withLock {
+            if (version == revision.value) todayPreview.save(report, zone, metric, legacy, confirmed, generation)
+        }
+    }
     private val watermark by lazy{SyncWatermarkTracker.decode(preferences.getString("sync-watermark",null))}
     @android.annotation.SuppressLint("ApplySharedPref") // Persisted on IO immediately after DB commit to avoid DB/watermark crash skew.
     private fun persistWatermark(){preferences.edit(commit=true){putString("sync-watermark",watermark.encode())}}
@@ -934,8 +956,9 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         if(interrupted)preferences.edit { putBoolean("interrupted",false) }
         val safetyStarted=SystemClock.elapsedRealtime()
         maintainAndSnapshot(allowSnapshot=!foreground)
+        lastCollectionElapsed = SystemClock.elapsedRealtime()
         if(dev.usagetime.app.BuildConfig.DEBUG)android.util.Log.i("UsageTimeSync","complete foreground=$foreground total_ms=${SystemClock.elapsedRealtime()-requestedAt} wait_ms=${acquiredAt-requestedAt} query_ms=$queryMs replay_ms=${timings.replayMs} summary_ms=${timings.summaryMs} safety_ms=${SystemClock.elapsedRealtime()-safetyStarted} replay_span_ms=${timings.replaySpan}")
-        "已保存最新记录"
+        COLLECTION_SAVED
     }}
     private class SyncTimings{var replayMs=0L;var summaryMs=0L;var replaySpan=0L;var replayStart=0L}
     /** Replay saved evidence, invalidate report caches and seal completed days in the caller's transaction. */

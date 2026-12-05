@@ -10,6 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import dev.usagetime.app.data.TodayPreview
+import dev.usagetime.core.durationText
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -28,6 +35,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun SavedTodaySummary(preview: TodayPreview, label: String) {
+    val time = Instant.ofEpochMilli(preview.at).atZone(ZoneId.systemDefault())
+    HindsightCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("今日$label", style = MaterialTheme.typography.labelLarge)
+        Text(durationText(preview.total), style = MaterialTheme.typography.headlineLarge)
+        Text("上次汇总 ${time.format(DateTimeFormatter.ofPattern("HH:mm"))} · 正在更新",
+            style = MaterialTheme.typography.bodySmall, color = hindsightColors().textMuted)
+    }
+}
 
 @Composable
 internal fun ReportLoadingSkeleton() {
