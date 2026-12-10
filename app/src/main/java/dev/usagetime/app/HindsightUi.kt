@@ -76,6 +76,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.usagetime.core.durationText
 
+internal object HindsightSpacing {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 24.dp
+}
+
+internal object HindsightShapes {
+    val small = RoundedCornerShape(HindsightSpacing.sm)
+    val medium = RoundedCornerShape(HindsightSpacing.md)
+    val large = RoundedCornerShape(HindsightSpacing.lg)
+    val full = CircleShape
+}
+
 data class HindsightColors(
     val dark: Boolean,
     val canvas: Color,
@@ -113,7 +128,7 @@ private val LightHindsight = HindsightColors(
     accent = Color(0xFF6C5CE7),
     accentSoft = Color(0xFFEFEBFF),
     accentDeep = Color(0xFF5547C6),
-    peach = Color(0xFFE79673),
+    peach = Color(0xFFC0622F),
     peachSoft = Color(0xFFFFF0E7),
     mint = Color(0xFF2FC7AC),
     sky = Color(0xFF55A6F2),
@@ -170,7 +185,7 @@ internal val HindsightColors.peachDeep: Color
 
 private val HindsightTypography = Typography(
     displayLarge = TextStyle(fontFeatureSettings = "tnum", fontSize = 52.sp, lineHeight = 54.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.7).sp),
-    displayMedium = TextStyle(fontFeatureSettings = "tnum", fontSize = 42.sp, lineHeight = 45.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.2).sp),
+    displayMedium = TextStyle(fontFeatureSettings = "tnum", fontSize = 40.sp, lineHeight = 45.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.2).sp),
     headlineLarge = TextStyle(fontFeatureSettings = "tnum", fontSize = 31.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.7).sp),
     headlineMedium = TextStyle(fontFeatureSettings = "tnum", fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.35).sp),
     headlineSmall = TextStyle(fontFeatureSettings = "tnum", fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
@@ -182,7 +197,7 @@ private val HindsightTypography = Typography(
     bodySmall = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
     labelLarge = TextStyle(fontFeatureSettings = "tnum", fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium),
     labelMedium = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontFeatureSettings = "tnum", fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
+    labelSmall = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
 )
 
 @Composable
@@ -234,11 +249,11 @@ fun HindsightTheme(dark: Boolean, content: @Composable () -> Unit) {
             colorScheme = scheme,
             typography = HindsightTypography,
             shapes = androidx.compose.material3.Shapes(
-                extraSmall = RoundedCornerShape(8.dp),
-                small = RoundedCornerShape(12.dp),
-                medium = RoundedCornerShape(16.dp),
-                large = RoundedCornerShape(22.dp),
-                extraLarge = RoundedCornerShape(28.dp)
+                extraSmall = HindsightShapes.small,
+                small = HindsightShapes.medium,
+                medium = HindsightShapes.large,
+                large = HindsightShapes.large,
+                extraLarge = HindsightShapes.large
             ),
             content = content
         )
@@ -268,14 +283,8 @@ fun HindsightBackdrop(content: @Composable () -> Unit) {
 
 @Composable
 fun BrandMark(size: Dp = 36.dp, decorated: Boolean = true) {
-    val shape = RoundedCornerShape(size * 0.3f)
-    val background = if (decorated) {
-        Modifier.clip(shape).background(
-            Brush.linearGradient(listOf(Color(0xFF9B8DF8), Color(0xFFF07FA5), Color(0xFFFFB17E)))
-        )
-    } else Modifier.background(Color(0xFF9B8DF8), shape)
     Box(
-        Modifier.size(size).then(background),
+        Modifier.size(size).background(hindsightColors().accent, HindsightShapes.small),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -329,11 +338,11 @@ fun HindsightPageTitle(
 fun HindsightCard(
     modifier: Modifier = Modifier,
     background: Brush? = null,
-    contentPadding: Dp = 16.dp,
+    contentPadding: Dp = HindsightSpacing.lg,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val c = hindsightColors()
-    val shape = RoundedCornerShape(16.dp)
+    val shape = HindsightShapes.large
     CompositionLocalProvider(LocalContentColor provides c.textStrong) {
         Column(
             modifier = modifier
@@ -407,10 +416,10 @@ fun GlassIconButton(
     val c = hindsightColors()
     Box(
         Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .size(48.dp)
+            .clip(HindsightShapes.medium)
             .background(c.control)
-            .border(1.dp, c.border, RoundedCornerShape(12.dp))
+            .border(1.dp, c.border, HindsightShapes.medium)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -489,11 +498,12 @@ fun UnderlineTabs(
     if (labels.isEmpty()) return
     val c = hindsightColors()
     val slot = animateFloatAsState(selected.toFloat(), tween(160), label = "segmentedSelection")
-    val track = RoundedCornerShape(11.dp)
+    val track = HindsightShapes.medium
     Row(
         modifier.width(IntrinsicSize.Max).clip(track).background(c.fill)
             .border(1.dp, c.borderSubtle, track).selectableGroup().padding(3.dp)
             .drawBehind {
+                if (selected !in labels.indices) return@drawBehind
                 val cellWidth = size.width / labels.size
                 val left = if (layoutDirection == LayoutDirection.Ltr) slot.value
                     else labels.lastIndex - slot.value
@@ -505,14 +515,14 @@ fun UnderlineTabs(
         labels.forEachIndexed { index, label ->
             val active = selected == index
             Box(
-                Modifier.weight(1f).widthIn(min = 44.dp).heightIn(min = 38.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                Modifier.weight(1f).widthIn(min = 48.dp).heightIn(min = 48.dp)
+                    .clip(HindsightShapes.small)
                     .selectable(selected = active, role = Role.Tab) { onSelect(index) }
                     .padding(horizontal = 7.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    label, style = MaterialTheme.typography.labelMedium, fontSize = 12.5.sp,
+                    label, style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) c.textStrong else c.textMuted,
                     textAlign = TextAlign.Center
@@ -531,7 +541,7 @@ internal fun HindsightSearchField(
 ) {
     val c = hindsightColors()
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = HindsightShapes.large
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -647,7 +657,7 @@ fun EmptyHint(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(HindsightShapes.large)
             .background(c.fill)
             .padding(horizontal = 18.dp, vertical = 22.dp),
         contentAlignment = Alignment.Center
@@ -679,11 +689,12 @@ fun SettingRow(
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     subtitleColor: Color? = null,
+    modifier: Modifier = Modifier,
     trailing: @Composable (() -> Unit)? = null
 ) {
     val c = hindsightColors()
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
             .heightIn(min = 54.dp)
@@ -773,7 +784,8 @@ fun AppIconTile(model: UsageModel, pkg: String, size: Dp = 40.dp) {
         )
     } else {
         val label = model.label(pkg)
-        val tileColor = initialTileColors[Math.floorMod(pkg.hashCode(), initialTileColors.size)]
+        val base = initialTileColors[Math.floorMod(pkg.hashCode(), initialTileColors.size)]
+        val tileColor = if (hindsightColors().dark) androidx.compose.ui.graphics.lerp(base, hindsightColors().card, .18f) else base
         Box(
             Modifier
                 .size(size)
@@ -869,3 +881,27 @@ fun AppQualityNote(confirmed: Long, inferred: Long, modifier: Modifier = Modifie
         color = hindsightColors().textFaint
     )
 }
+
+internal fun HindsightColors.changeColor(delta: Long, baseline: Long): Color = when {
+    delta == 0L || (baseline > 0 && kotlin.math.abs(delta.toDouble()) < baseline * .1) -> textMuted
+    delta < 0 -> success
+    else -> danger
+}
+
+internal fun HindsightColors.categoryColor(category: dev.usagetime.core.AppCategory): Color = when (category) {
+    dev.usagetime.core.AppCategory.STUDY -> if (dark) Color(0xFF77B3F5) else Color(0xFF2F7FD8)
+    dev.usagetime.core.AppCategory.WORK -> if (dark) Color(0xFF63C9C2) else Color(0xFF178C8C)
+    dev.usagetime.core.AppCategory.SOCIAL -> if (dark) Color(0xFFF38DC0) else Color(0xFFD6589A)
+    dev.usagetime.core.AppCategory.VIDEO -> if (dark) Color(0xFFF1C460) else Color(0xFFE0A21B)
+    dev.usagetime.core.AppCategory.GAME -> if (dark) Color(0xFFB4CC69) else Color(0xFF7E9C2A)
+    dev.usagetime.core.AppCategory.BROWSE -> if (dark) Color(0xFF86CDE7) else Color(0xFF4AA3C9)
+    dev.usagetime.core.AppCategory.LIFE -> if (dark) Color(0xFFC6B68D) else Color(0xFF8C7A55)
+    dev.usagetime.core.AppCategory.TOOLS -> if (dark) Color(0xFFA4B2C0) else Color(0xFF6E7A8A)
+    dev.usagetime.core.AppCategory.OTHER -> if (dark) Color(0xFFC5BED4) else Color(0xFFB3AEC2)
+}
+
+internal val HindsightColors.skeletonBase: Color
+    get() = if (dark) Color(0xFF1E1E25) else Color(0xFFECE9F3)
+
+internal val HindsightColors.skeletonShine: Color
+    get() = if (dark) Color(0xFF2A2A34) else Color(0xFFF7F5FC)

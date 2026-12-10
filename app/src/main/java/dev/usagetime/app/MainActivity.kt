@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
@@ -66,7 +65,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.usagetime.core.ClockSampling
@@ -162,6 +160,7 @@ class MainActivity : ComponentActivity() {
 
 data class WidgetNavigation(val page: Int, val app: String?, val week: Boolean, val request: Long)
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation? = null) {
     var safetyDialog by remember { mutableStateOf(false) }
@@ -205,7 +204,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
         )
     }
 
-    val backupDocuments = if (model.selection.page == 3 || backupDocumentsOpened) {
+    val backupDocuments = if (model.selection.destination == Destination.Settings || backupDocumentsOpened) {
         // Keep pending picker results registered across tab changes and activity recreation.
         if (!backupDocumentsOpened) SideEffect { backupDocumentsOpened = true }
         rememberBackupDocuments(model)
@@ -234,7 +233,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
             model.message = null
         }
     }
-    val returnToApps = { model.navigate(1) }
+    val returnToApps = { model.navigate(Destination.Apps) }
     BackHandler(model.selection.detail, onBack = returnToApps)
     var desktopParent by rememberSaveable { mutableIntStateOf(0) }
     val currentPage = model.selection.page
@@ -284,17 +283,23 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                 }
             }
         }
-        val (navPages, navItems, navIcons) = remember {
-            val entries = buildList {
-                add(Triple(0, "总览", AppIcons.QueryStats))
-                add(Triple(1, "应用", AppIcons.Apps))
-                add(Triple(2, "对比", AppIcons.BarChart))
-                add(Triple(4, "分类", AppIcons.PieChart))
-                add(Triple(3, "设置", AppIcons.Settings))
-            }
-            Triple(entries.map { it.first }, entries.map { it.second }, entries.map { it.third })
+        val navPages = remember { listOf(Destination.Overview, Destination.Apps, Destination.Compare, Destination.Settings) }
+        val navItems = remember { navPages.map { if (it.analysis) "分析" else it.title } }
+        val navIcons = remember { listOf(AppIcons.QueryStats, AppIcons.Apps, AppIcons.BarChart, AppIcons.Settings) }
+        var analysisPage by rememberSaveable { mutableStateOf(Destination.Compare) }
+        if (s.destination.analysis) SideEffect { analysisPage = s.destination }
+        val active = if (s.destination == Destination.Desktop) Destination.fromId(desktopParent) else s.destination
+        val selectedDestination = navPages.indexOf(if (active.analysis) Destination.Compare else active)
+        val navigateTab: (Int) -> Unit = { index ->
+            val target = navPages[index]
+            model.navigate(if (target.analysis) analysisPage else target)
         }
-        val selectedDestination = navPages.indexOf(if (s.page == 5) desktopParent else s.page)
+        var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+        val settingsBack = { settingsSection = null }
+        BackHandler(s.destination == Destination.Settings && settingsSection != null, onBack = settingsBack)
+        LaunchedEffect(s.destination) {
+            if (s.destination != Destination.Settings && s.destination != Destination.Desktop) settingsSection = null
+        }
 
         HindsightBackdrop {
             BoxWithConstraints(
@@ -311,10 +316,8 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                 val density = LocalDensity.current
                 val keyboardOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
                 val showDock = !wide && !keyboardOpen
-                val backdrop = if (showDock && !loadingReport) rememberDockBackdrop() else null
                 Scaffold(
-                    modifier = Modifier.observeDockInteraction(backdrop)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding(),
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding(),
                     containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = { SnackbarHost(snack) },
@@ -325,93 +328,109 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                                 icons = navIcons,
                                 selected = selectedDestination,
                                 decorated = !loadingReport,
-                                backdrop = backdrop,
-                                onNavigate = { model.navigate(navPages[it]) }
+                                onNavigate = navigateTab
                             )
                         }
                     }
                 ) { padding ->
                     val pageBottom = when {
-                        showDock -> padding.calculateBottomPadding() + 14.dp
+                        showDock -> HindsightSpacing.sm
                         keyboardOpen -> 16.dp
                         else -> WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
                             .asPaddingValues().calculateBottomPadding() + 24.dp
                     }
                     CompositionLocalProvider(LocalPageBottomPadding provides pageBottom) {
-                        Row(Modifier.fillMaxSize().recordDockBackdrop(backdrop)) {
+                        Row(Modifier.fillMaxSize().padding(bottom = if (showDock) padding.calculateBottomPadding() else 0.dp)) {
                             if (wide) {
                                 HindsightNavigationRail(
                                     labels = navItems,
                                     icons = navIcons,
                                     selected = selectedDestination,
                                     decorated = !loadingReport,
-                                    onNavigate = { model.navigate(navPages[it]) }
+                                    onNavigate = navigateTab
                                 )
                             }
-                            Column(
-                                Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                                    .widthIn(max = 900.dp)
-                            ) {
-                                HindsightToolbar(
-                                    model = model,
-                                    showCalendar = !s.detail && (s.page < 2 || s.page == 4) &&
-                                        (model.permitted || model.demo || rendered.report != null),
-                                    decorated = !loadingReport,
-                                    onCalendar = { datePicker = ReportDateMode.RANGE },
-                                    onRefresh = model::refresh,
-                                    onBack = when {
-                                        s.detail -> returnToApps
-                                        s.page == 5 -> returnFromDesktop
-                                        else -> null
-                                    }
-                                )
-                                Box(Modifier.fillMaxWidth().height(2.dp)) {
-                                    if (model.computing && !loadingReport) {
-                                        LinearProgressIndicator(
-                                            Modifier.fillMaxSize(),
-                                            color = c.accent,
-                                            trackColor = Color.Transparent
-                                        )
-                                    }
-                                }
-                                (model.loadError ?: model.syncError)?.let { error ->
-                                    ErrorBanner(
-                                        error = error,
-                                        onRetry = model::refresh
-                                    )
-                                }
-                                PageEntrance(s.page, s.detail, backdrop) {
-                                    when {
-                                        s.page == 3 -> SettingsScreen(
-                                            model = model,
-                                            onPermission = openUsageAccess,
-                                            onExport = checkNotNull(backupDocuments).export,
-                                            onImport = backupDocuments.importBackup,
-                                            onCsv = backupDocuments.csv,
-                                            onDiagnostics = showDiagnostics,
-                                            onRebuild = model::rebuildHistory,
-                                            onSafety = {
-                                                model.updateSafetyInfo()
-                                                safetyDialog = true
-                                            },
-                                            onCompressedExport = backupDocuments.compressedExport
-                                        )
-                                        s.page == 5 && model.showDesktopData -> DesktopUsageScreen()
-                                        !model.permitted && !model.demo && model.display.first == null ->
-                                            PermissionScreen(model, onGrant = openUsageAccess)
-                                        loadingReport -> {
-                                            val preview = model.savedTodayPreview()
-                                            if (preview == null) ReportLoadingSkeleton()
-                                            else SavedTodaySummary(preview, if (s.legacy) "旧版累计" else s.metric.label)
+                            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+                                Column(
+                                    Modifier.widthIn(max = 1200.dp).fillMaxWidth()
+                                        .fillMaxHeight()
+                                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                                ) {
+                                    HindsightToolbar(
+                                        model = model,
+                                        titleOverride = if (s.destination == Destination.Settings) settingsSection?.title else null,
+                                        showCalendar = (s.destination in listOf(Destination.Overview, Destination.Apps, Destination.Categories)) &&
+                                            (model.permitted || model.demo || rendered.report != null),
+                                        decorated = !loadingReport,
+                                        onCalendar = { datePicker = ReportDateMode.RANGE },
+                                        onRefresh = model::refresh,
+                                        onBack = when {
+                                            s.detail -> returnToApps
+                                            s.destination == Destination.Settings && settingsSection != null -> settingsBack
+                                            s.destination == Destination.Desktop -> returnFromDesktop
+                                            else -> null
                                         }
-                                        s.page == 4 -> CategoriesScreen(model, onPickPeriod)
-                                        s.page == 2 -> CompareScreen(model)
-                                        else -> StatisticsScreen(model, openUsageAccess, showDiagnostics, onPickPeriod)
+                                    )
+                                    Box(Modifier.fillMaxWidth().height(2.dp)) {
+                                        if (model.computing && !loadingReport) {
+                                            LinearProgressIndicator(
+                                                Modifier.fillMaxSize(),
+                                                color = c.accent,
+                                                trackColor = Color.Transparent
+                                            )
+                                        }
                                     }
-                                }
+                                    (model.loadError?.takeIf { rendered.report != null } ?: model.syncError)?.let { error ->
+                                        ErrorBanner(
+                                            error = error,
+                                            onRetry = model::refresh
+                                        )
+                                    }
+                                    if (s.destination.analysis) {
+                                        UnderlineTabs(listOf("周期对比", "分类分布"), if (s.destination == Destination.Compare) 0 else 1,
+                                            { model.navigate(if (it == 0) Destination.Compare else Destination.Categories) },
+                                            Modifier.fillMaxWidth().padding(horizontal = HindsightSpacing.lg))
+                                    }
+                                    PageEntrance(s.page, s.detail) {
+                                        when {
+                                            s.destination == Destination.Settings -> SettingsScreen(
+                                                section = settingsSection,
+                                                onSection = { settingsSection = it },
+                                                model = model,
+                                                onPermission = openUsageAccess,
+                                                onExport = checkNotNull(backupDocuments).export,
+                                                onImport = backupDocuments.importBackup,
+                                                onCsv = backupDocuments.csv,
+                                                onDiagnostics = showDiagnostics,
+                                                onRebuild = model::rebuildHistory,
+                                                onSafety = {
+                                                    model.updateSafetyInfo()
+                                                    safetyDialog = true
+                                                },
+                                                onCompressedExport = backupDocuments.compressedExport
+                                            )
+                                            s.destination == Destination.Desktop && model.showDesktopData -> DesktopUsageScreen()
+                                            !model.permitted && !model.demo && model.display.first == null ->
+                                                PermissionScreen(model, onGrant = openUsageAccess)
+                                            model.loadError != null && rendered.report == null ->
+                                                ErrorBanner(error = model.loadError.orEmpty(), onRetry = model::reload)
+                                            loadingReport -> {
+                                                val preview = model.savedTodayPreview()
+                                                if (preview == null) ReportLoadingSkeleton()
+                                                else SavedTodaySummary(preview, if (s.legacy) "旧版累计" else s.metric.displayLabel)
+                                            }
+                                            else -> androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                                                isRefreshing = model.busy, onRefresh = model::refresh
+                                            ) {
+                                                when (s.destination) {
+                                                    Destination.Categories -> CategoriesScreen(model, onPickPeriod)
+                                                    Destination.Compare -> CompareScreen(model)
+                                                    else -> StatisticsScreen(model, openUsageAccess, showDiagnostics, onPickPeriod)
+                                                }
+                                            }
+                                        }
+                                    }
+                            }
                             }
                         }
                     }

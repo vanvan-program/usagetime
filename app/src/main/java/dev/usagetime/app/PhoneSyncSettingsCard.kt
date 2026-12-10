@@ -1,5 +1,7 @@
 package dev.usagetime.app
 
+import androidx.compose.foundation.selection.toggleable
+
 import android.content.ClipData
 import android.content.Context
 import android.content.SharedPreferences
@@ -69,7 +71,7 @@ internal fun PhoneSyncSettingsCard(showDesktopData: Boolean) {
     HindsightCard {
         Text("云端同步 · Hindsight", style = MaterialTheme.typography.titleMedium)
         Text(
-            if (showDesktopData) "通过 WebDAV 双向加密同步：手机上传用时，拉取电脑 Hindsight 修改版发布的应用用时。默认每小时在 Wi-Fi 下同步，系统省电可能延迟。"
+            if (showDesktopData) "通过 WebDAV 双向加密同步：手机上传用时，拉取电脑 用时记桌面版发布的应用用时。默认每小时在 Wi-Fi 下同步，系统省电可能延迟。"
             else "通过 WebDAV 加密上传手机用时，默认每小时在 Wi-Fi 下同步，系统省电可能延迟。开启「显示电脑数据」后才会拉取电脑用时。",
             style = MaterialTheme.typography.bodySmall)
         Text(status, style = MaterialTheme.typography.bodySmall)
@@ -88,11 +90,13 @@ internal fun PhoneSyncSettingsCard(showDesktopData: Boolean) {
             OutlinedTextField(config.pairingKey, { config = config.copy(pairingKey = it); saved = false },
                 label = { Text("配对码（多台手机需填写相同值）") }, visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Switch(config.enabled, { config = config.copy(enabled = it); saved = false })
+            Row(Modifier.fillMaxWidth().toggleable(value = config.enabled, role = androidx.compose.ui.semantics.Role.Switch) {
+                config = config.copy(enabled = it); saved = false
+            }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(config.enabled, onCheckedChange = null)
                 Text("启用自动上传", modifier = Modifier.padding(top = 14.dp))
             }
-            Text("配对码是解密密钥，只粘贴到自己的 Hindsight 修改版。请保存好；丢失后无法解密云端文件。",
+            Text("配对码是解密密钥，只粘贴到自己的 用时记桌面版。请保存好；丢失后无法解密云端文件。",
                 style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {

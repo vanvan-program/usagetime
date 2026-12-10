@@ -51,7 +51,7 @@ class OverviewCoverageTest {
             return overviewZeroLabel(report, makeCoverage(report, points, Period.TODAY, zone, hour))
         }
         assertEquals("未记录", label(0))
-        assertEquals("用时未定", label(1_000))
+        assertEquals("用时待确认", label(1_000))
         assertNull(label(hour))
     }
 
@@ -65,7 +65,7 @@ class OverviewCoverageTest {
         val points=OverviewEvidence.hours(window,zone,UsageMetric.PRIMARY,listOf(idle),false,coverage)
         val view=makeCoverage(report,points,Period.TODAY,zone,window.end+hour)
         val trend=requireNotNull(view.trend)
-        assertEquals(listOf("0分钟","部分记录，用时未定","未记录"),trend.buckets.map{
+        assertEquals(listOf("0分钟","记录不完整","未记录"),trend.buckets.map{
             pointText(it,null,false,window.end+hour,trend.captions).second
         })
         assertEquals(listOf(
@@ -99,11 +99,11 @@ class OverviewCoverageTest {
         val points=OverviewEvidence.hours(window,zone,metric,slices,false)
         val updated=requireNotNull(makeCoverage(stored,points,Period.TODAY,zone,window.end).trend)
         val labels=updated.buckets.take(7).map{pointText(it,null,false,window.end,updated.captions).second}
-        assertEquals(listOf("部分记录，用时未定","有记录，用时未定","未闭合，用时未定","0分钟","未记录","1分钟","尚未到达"),labels)
+        assertEquals(listOf("记录不完整","用时待确认","进行中","0分钟","未记录","1分钟","尚未发生"),labels)
         assertEquals(listOf(false,false,false,true,false,true,false),updated.buckets.take(7).map{it.available})
         val loading=uncheckedOverviewTrend(stored.buckets,window.end)
         assertFalse(loading.buckets.first().available)
-        assertEquals("证据不足",pointText(loading.buckets.first(),null,false,window.end,loading.captions).second)
+        assertEquals("记录不完整",pointText(loading.buckets.first(),null,false,window.end,loading.captions).second)
         assertEquals("0分钟",pointText(stored.buckets.first(),null,false,window.end).second)
     }
 }

@@ -178,18 +178,21 @@ class HindsightComponentsTest {
         }
         val chart = compose.onNode(hasContentDescription("柱状图", substring = true))
         fun selected() = chart.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
-        assertEquals(7f, selected(), 0f)
+        assertEquals(0f, selected(), 0f)
         chart.performTouchInput {
             down(Offset(right - 2, centerY))
+            advanceEventTime(800)
             moveTo(Offset(centerX, centerY), 80)
-        }
-        assertEquals(3f, selected(), 0f)
-        chart.performTouchInput {
             moveTo(Offset(1f, centerY), 80)
             up()
         }
         assertEquals(0f, selected(), 0f)
-        chart.performTouchInput { swipe(Offset(1f, centerY), Offset(right - 2, centerY), 260) }
+        chart.performTouchInput {
+            down(Offset(1f, centerY))
+            advanceEventTime(800)
+            moveTo(Offset(right - 2, centerY), 80)
+            up()
+        }
         assertEquals(7f, selected(), 0f)
         chart.performTouchInput { swipe(Offset(centerX, height * 0.8f), Offset(centerX, height * 0.2f), 260) }
         compose.runOnIdle { assertTrue(scrollPosition() > 0) }

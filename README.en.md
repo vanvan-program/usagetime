@@ -11,7 +11,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin%20%7C%20Compose%20%7C%20Room-7F52FF?style=flat-square)](#tech-stack--building-from-source)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue?style=flat-square)](LICENSE)
 
-[Latest Release](https://github.com/vanvan-program/usagetime/releases/latest) · [0.4.28 Release Notes (Chinese)](docs/RELEASE-0.4.28.md) · [Changelog](CHANGELOG.md) · [Desktop Sync](docs/SYNC.md) · [Metrics Spec](docs/STATISTICS-0.3.11.md) · [Database Notes](docs/DATABASE-0.3.12.md) · [Issues](https://github.com/vanvan-program/usagetime/issues)
+[Latest Release](https://github.com/vanvan-program/usagetime/releases/latest) · [0.5.0 Release Notes (Chinese)](docs/RELEASE-0.5.0.md) · [Changelog](CHANGELOG.md) · [Desktop Sync](docs/SYNC.md) · [Metrics Spec](docs/STATISTICS-0.3.11.md) · [Database Notes](docs/DATABASE-0.3.12.md) · [Issues](https://github.com/vanvan-program/usagetime/issues)
 
 </div>
 
@@ -27,8 +27,8 @@
 ## Key Features
 
 - **Dual Metrics with Evidence Quality**:
-  - Switch between **Primary Usage Time**, **Screen Visible Time**, and legacy history.
-  - Explicitly surfaces *Confirmed*, *Candidate Estimate*, *Undetermined*, and *Unclosed* intervals rather than silently treating unknown gaps as zero.
+  - Switch between **Screen Usage Time**, **Foreground Display Time**, and legacy history.
+  - Explicitly surfaces *Precise*, *Estimated*, *Unattributed*, and *Ongoing* intervals rather than silently treating unknown gaps as zero.
 - **Rich Analytics & Visualizations**: Hourly/daily/monthly rollups, period comparisons, app rankings, search & details, automatic and manual app categorization, and a donut chart with time and share by category—backed by a bounded report cache.
 - **Automatic categories**: Built-in rules for 300 Android package IDs cover categories including Browsing, Lifestyle, and Tools. Manual assignments take precedence and can be reset to the default.
 - **5 Home Screen Widgets**: Quick Summary, Today Overview, Top Apps, Category Breakdown, and 7-Day Trend.
@@ -36,13 +36,13 @@
 - **Dual-Tier Storage & Full Backups**:
   - Retains at least 90 full calendar days + today of granular local events while preserving long-term daily dual-metric summaries with safe compaction and incremental backfill.
   - Full local JSON / gzip backup v3 (backward-compatible with v1/v2), CSV export, restore protection, and an isolated demo mode.
-- **In-App Update Checker**: Manual GitHub Releases check under *Settings → About* with in-app APK download and configurable mirror fallback.
-- **Adaptive UI.** On phones, the lavender layout pairs rounded, outlined cards with a fixed period selector and a floating five-tab bar. Wide screens use a navigation rail.
+- **In-App Update Checker**: Manual GitHub Releases check under *Settings → About and updates* with in-app APK download and configurable mirror fallback.
+- **Adaptive UI.** The bottom bar has four tabs. Overview shows usage trends and top apps side by side on wide screens. Analysis contains period comparisons and category breakdowns.
 
 ## Statistical Definitions
 
-- **Primary Usage Time**: Estimates the app you actively engaged with using lifecycle and window-focus evidence; ambiguous or multi-window conflicts remain *Unknown*.
-- **Screen Visible Time**: Accumulates per-app on-screen visibility. Overlapping windows (split-screen / PiP) count per visible app and do not equal total screen-on time.
+- **Screen Usage Time**: Estimates the app you actively engaged with using lifecycle and window-focus evidence; ambiguous or multi-window conflicts remain *Unknown*.
+- **Foreground Display Time**: Accumulates per-app on-screen visibility. Overlapping windows (split-screen / PiP) count per visible app and do not equal total screen-on time.
 - **OS Boundaries**: First install, revoked permissions, or aggressive OEM background limits can leave unrecoverable gaps. See [STATISTICS-0.3.11.md](docs/STATISTICS-0.3.11.md) and [DATABASE-0.3.12.md](docs/DATABASE-0.3.12.md).
 
 ## Installation & Usage

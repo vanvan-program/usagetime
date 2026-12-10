@@ -7,7 +7,6 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,11 +33,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Refresh
@@ -70,12 +67,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -104,20 +99,18 @@ internal fun HindsightToolbar(
     decorated: Boolean,
     onCalendar: () -> Unit,
     onRefresh: () -> Unit,
+    titleOverride: String? = null,
     onBack: (() -> Unit)? = null
 ) {
     val colors = hindsightColors()
     val selection = model.selection
     val page = selection.page
     var expanded by remember(page, selection.detail) { mutableStateOf(false) }
-    val title = when {
+    val title = titleOverride ?: when {
         selection.detail -> selection.app?.let(model::label) ?: "应用详情"
-        page == 1 -> "应用"
-        page == 2 -> "周期对比"
-        page == 3 -> "设置"
-        page == 4 -> "分类"
-        page == 5 -> "电脑用时"
-        else -> "用时记"
+        selection.destination.analysis -> "分析"
+        selection.destination == Destination.Overview -> "用时记"
+        else -> selection.destination.title
     }
     Row(
         Modifier.fillMaxWidth().background(colors.canvas).heightIn(min = 52.dp)
@@ -152,32 +145,17 @@ internal fun HindsightToolbar(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                quickPeriods.forEach { period ->
-                    val selected = current == period
-                    Box(
-                        Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp).selectable(
-                            selected = selected, role = Role.RadioButton,
-                            onClick = { model.period(period) }
-                        ).padding(horizontal = 2.dp), contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            UsagePresentation.periodShortLabel(period),
-                            Modifier.background(if (selected) colors.accentSoft else colors.control, CircleShape)
-                                .border(1.dp, if (selected) colors.accent.copy(alpha = 0.22f) else colors.border, CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            color = if (selected) colors.accentDeep else colors.textMuted,
-                            fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 1,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                    }
-                }
+                UnderlineTabs(quickPeriods.map(UsagePresentation::periodShortLabel), quickPeriods.indexOf(current),
+                    { model.period(quickPeriods[it]) })
             }
             Box {
                 IconButton(onClick = { expanded = true }) {
-                    Icon(Icons.Default.MoreVert, "更多周期与操作", Modifier.size(20.dp), tint = colors.textRegular)
+                    Text(if (current in quickPeriods) "更多⌄" else UsagePresentation.periodShortLabel(current),
+                        Modifier.semantics { contentDescription = "更多周期与操作" },
+                        style = MaterialTheme.typography.labelMedium, color = colors.accentDeep, maxLines = 1)
                 }
                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
-                    modifier = Modifier.widthIn(min = 172.dp), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.widthIn(min = 172.dp), shape = HindsightShapes.large,
                     containerColor = colors.cardElevated, border = BorderStroke(1.dp, colors.border)) {
                     Period.entries.filter { it != Period.CUSTOM }.forEach { period ->
                         DropdownMenuItem(
@@ -197,7 +175,7 @@ internal fun HindsightToolbar(
                     )
                     HorizontalDivider(color = colors.borderSubtle)
                     DropdownMenuItem(
-                        text = { Text("补记与刷新") }, enabled = !model.busy,
+                        text = { Text("立即同步记录") }, enabled = !model.busy,
                         leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
                         onClick = { expanded = false; onRefresh() }
                     )
@@ -206,7 +184,7 @@ internal fun HindsightToolbar(
         } else {
             IconButton(onClick = onRefresh, enabled = !model.busy) {
                 if (model.busy && decorated) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
-                else Icon(Icons.Outlined.Refresh, "补记与刷新", tint = colors.textRegular)
+                else Icon(Icons.Outlined.Refresh, "立即同步记录", tint = colors.textRegular)
             }
         }
     }
@@ -227,22 +205,10 @@ internal fun HindsightBottomNavigation(
     onNavigate: (Int) -> Unit
 ) {
     val c = hindsightColors()
-    Box(Modifier.fillMaxWidth().drawWithCache {
-        val fade = Brush.verticalGradient(0f to c.canvas.copy(alpha = 0f), 0.65f to c.canvas.copy(alpha = 0.96f),
-            1f to c.canvas)
-        onDrawBehind { drawRect(fade) }
-    }.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-        .padding(horizontal = 14.dp, vertical = 12.dp)) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(26.dp),
-            color = Color.Transparent,
-            shadowElevation = if (decorated) 7.dp else 0.dp,
-            border = BorderStroke(1.dp, c.border)
-        ) {
-            Box {
-                DockGlass(Modifier.matchParentSize(), backdrop,
-                    if (decorated) c.nav.copy(alpha = if (c.dark) 0.90f else 0.92f) else c.card)
+    Column(Modifier.fillMaxWidth().background(c.card)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+        HorizontalDivider(color = c.borderSubtle)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val animate = ValueAnimator.areAnimatorsEnabled()
                 val motion = if (animate && selected in labels.indices) key(labels) {
                     updateTransition(selected, label = "Bottom navigation")
@@ -281,7 +247,6 @@ internal fun HindsightBottomNavigation(
                             modifier = Modifier.weight(1f), onClick = { onNavigate(index) })
                     }
                 }
-            }
         }
     }
 }
@@ -302,7 +267,7 @@ private fun BottomNavigationTab(
         modifier.selectable(
             selected = active, role = Role.Tab, interactionSource = interactions,
             indication = null, onClick = onClick
-        ).heightIn(min = 58.dp).padding(top = bottomIconTop, bottom = 6.dp),
+        ).heightIn(min = 64.dp).padding(top = bottomIconTop, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -343,7 +308,7 @@ internal fun HindsightNavigationRail(
             .padding(14.dp)
             .width(92.dp)
             .fillMaxHeight(),
-        shape = RoundedCornerShape(26.dp),
+        shape = HindsightShapes.large,
         color = c.nav,
         border = BorderStroke(1.dp, c.border)
     ) {
@@ -389,7 +354,7 @@ internal fun ErrorBanner(error: String, onRetry: () -> Unit) {
     val c = hindsightColors()
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = HindsightShapes.large,
         color = c.danger.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, c.danger.copy(alpha = 0.16f))
     ) {
@@ -416,9 +381,6 @@ internal fun PermissionScreen(model: UsageModel, onGrant: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         HindsightCard(
-            background = Brush.linearGradient(
-                listOf(c.accentSoft.copy(alpha = 0.9f), c.peachSoft.copy(alpha = 0.8f))
-            ),
             contentPadding = 24.dp
         ) {
             Text(
@@ -436,14 +398,14 @@ internal fun PermissionScreen(model: UsageModel, onGrant: () -> Unit) {
         Button(
             onClick = onGrant,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp)
+            shape = HindsightShapes.large
         ) {
             Text("前往授权", fontWeight = FontWeight.SemiBold)
         }
         OutlinedButton(
             onClick = { model.useDemo(true) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = HindsightShapes.large,
             border = BorderStroke(1.dp, c.accent.copy(alpha = 0.28f)),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent)
         ) {
@@ -477,18 +439,18 @@ internal fun QualityStatus(report: UsageReport, label: String = "数据可信状
             Spacer(Modifier.width(5.dp))
             IconButton(
                 onClick = { showHelp = true },
-                modifier = Modifier.size(26.dp).semantics { contentDescription = "查看${label}说明" }
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "查看${label}说明" }
             ) {
                 Icon(Icons.Outlined.Info, null, tint = c.textFaint, modifier = Modifier.size(14.dp))
             }
         }
         Text(
-            "已确认 ${durationText(quality.confirmed)} · 候选估计 ${durationText(quality.inferred)}",
+            "精确记录 ${durationText(quality.confirmed)} · 估算 ${durationText(quality.inferred)}",
             style = MaterialTheme.typography.labelSmall,
             color = c.textMuted
         )
         Text(
-            "无法确定 ${durationText(quality.unknown)} · 未闭合 ${durationText(quality.provisional)}",
+            "无法归属 ${durationText(quality.unknown)} · 进行中 ${durationText(quality.provisional)}",
             style = MaterialTheme.typography.labelSmall,
             color = c.textFaint
         )
@@ -502,11 +464,11 @@ internal fun QualityStatus(report: UsageReport, label: String = "数据可信状
                     Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("已确认：有足够证据，可直接计入累计的时长。")
-                    Text("候选估计：根据应用生命周期推断，但尚未证明为实际使用的时长。")
-                    Text("无法确定：证据不足，暂时无法归属到具体应用的时长。")
-                    Text("未闭合：当前周期尚未结算的区间，不计入累计。")
-                    Text("候选估计可能与无法确定区间重叠，不能相加；候选也不代表已证明的实际用时。", color = c.textMuted)
+                    Text("精确记录：有足够证据，可直接计入累计的时长。")
+                    Text("估算：根据应用的前后台记录估算，但尚未证明为实际使用的时长。")
+                    Text("无法归属：记录不完整，暂时无法归属到具体应用的时长。")
+                    Text("进行中：当前周期尚未结算的区间，不计入累计。")
+                    Text("估算可能与无法归属区间重叠，不能相加；估算可能与实际用时有差异。", color = c.textMuted)
                 }
             },
             confirmButton = { TextButton(onClick = { showHelp = false }) { Text("知道了") } }

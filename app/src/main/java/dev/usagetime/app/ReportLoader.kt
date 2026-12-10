@@ -6,6 +6,17 @@ import dev.usagetime.core.Period
 import java.time.LocalDate
 import java.time.ZoneId
 
+enum class Destination(val id: Int, val title: String) {
+    Overview(0, "总览"), Apps(1, "应用"), Compare(2, "周期对比"),
+    Settings(3, "设置"), Categories(4, "分类分布"), Desktop(5, "电脑用时");
+
+    val analysis get() = this == Compare || this == Categories
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: Overview
+    }
+}
+
 data class Selection(
     val page:Int=0,val period:Period=Period.WEEK,val anchor:LocalDate=LocalDate.now(),
     val custom:Pair<LocalDate,LocalDate>?=null,val app:String?=null,val detail:Boolean=false,
@@ -13,7 +24,8 @@ data class Selection(
     val compareA:LocalDate=LocalDate.now(),val compareB:LocalDate=LocalDate.now().minusWeeks(1),
     val same:Boolean=true,val compareApp:String?=null,val query:String="",val nameSort:Boolean=false,val metric:UsageMetric=UsageMetric.PRIMARY,val legacy:Boolean=false
 ){
-    val isReportPage: Boolean get() = page in 0..2 || page == 4
+    val destination get() = Destination.fromId(page)
+    val isReportPage: Boolean get() = destination != Destination.Settings && destination != Destination.Desktop
 
     fun requiresReport(previous:Selection)=copy(line=previous.line,query=previous.query,nameSort=previous.nameSort)!=previous
     internal fun isSharedReportTabChange(previous: Selection): Boolean {
@@ -21,7 +33,7 @@ data class Selection(
         return !copy(page = previous.page).requiresReport(previous)
     }
 
-    private val sharesSummaryReport: Boolean get() = !detail && (page == 0 || page == 1 || page == 4)
+    private val sharesSummaryReport: Boolean get() = !detail && destination in listOf(Destination.Overview, Destination.Apps, Destination.Categories)
 
     fun followCurrentDate(previous:LocalDate,today:LocalDate)=copy(
         anchor=if(anchor==previous)today else anchor,
@@ -74,7 +86,7 @@ internal class ReportLoader(
             val key=Triple(w,g,pkg)
             return reports[key]?:buildRaw(w,g,pkg).also{reports[key]=it}
         }
-        return if(s.page==2){
+        return if(s.destination == Destination.Compare){
             fun full(d:LocalDate)=if(s.monthly)Dates.fullMonth(d,z)else Dates.fullWeek(d,z)
             val (a,b)=Dates.alignedComparison(full(s.compareA),full(s.compareB),clock,z,s.same)
             DisplayData(build(a,Grain.DAY,s.compareApp),build(b,Grain.DAY,s.compareApp),all=if(s.compareApp!=null)build(a,Grain.DAY,null)else null,first=first,last=if(isDemo)clock else last(),allOther=if(s.compareApp!=null)build(b,Grain.DAY,null)else null)

@@ -65,6 +65,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private val DESKTOP_DATE = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
+
+private val DESKTOP_CLOCK = DateTimeFormatter.ofPattern("HH:mm")
+
+private val DESKTOP_UPDATED = DateTimeFormatter.ofPattern("M/d HH:mm")
+
 @Composable
 internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -116,21 +122,23 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
         if (loading) return@LaunchedEffect
         val loadedIndex = index
         val selected = deviceId
-        day = withContext(Dispatchers.IO) {
+        val selectedDay = withContext(Dispatchers.IO) {
             if (selected.isBlank()) null else DesktopSync.readDay(context, loadedIndex, selected, date)
         }
-        weekTotals = withContext(Dispatchers.IO) {
+        val selectedWeek = withContext(Dispatchers.IO) {
             val anchorDate = LocalDate.parse(date)
             val summaries = loadedIndex.device(selected)?.days.orEmpty()
             (6 downTo 0).associate { offset ->
                 val value = anchorDate.minusDays(offset.toLong()).toString()
-                value to if (summaries.containsKey(value)) {
+                value to if (value == date) selectedDay?.recordedMillis ?: -1L else if (summaries.containsKey(value)) {
                     DesktopSync.readDay(context, loadedIndex, selected, value)?.recordedMillis ?: 0L
                 } else {
                     -1L
                 }
             }
         }
+        day = selectedDay
+        weekTotals = selectedWeek
         status = DesktopSync.status(context)
         lastSuccess = DesktopSync.lastSuccess(context)
     }
@@ -153,7 +161,7 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
         item {
             HindsightPageTitle(
                 title = "电脑用时",
-                subtitle = "来自 Hindsight 修改版 · 独立统计，不与手机用时相加",
+                subtitle = "来自 用时记桌面版 · 独立统计，不与手机用时相加",
                 eyebrow = "云端同步"
             )
         }
@@ -250,9 +258,9 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         if (!enabled) {
-                            "先在「设置 → 云端同步」填写 WebDAV 与配对码并启用，然后在 Hindsight 修改版里打开同一个配对码。"
+                            "先在「设置 → 同步与电脑数据」填写 WebDAV 与配对码并启用，然后在用时记桌面版里打开同一个配对码。"
                         } else {
-                            "在 Hindsight 修改版侧栏打开「手机用时」，填写相同 WebDAV 账号和配对码并保存。电脑数据会加密发布，手机自动拉取。"
+                            "在用时记桌面版侧栏打开「手机用时」，填写相同 WebDAV 账号和配对码并保存。电脑数据会加密发布，手机自动拉取。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = hindsightColors().textMuted
@@ -417,7 +425,7 @@ private fun DesktopAppRow(rank: Int, app: DesktopAppUse, total: Long) {
             textAlign = TextAlign.Center
         )
         Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.16f)),
+            Modifier.size(38.dp).clip(HindsightShapes.medium).background(accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -475,7 +483,7 @@ internal fun CompactDesktopCard(model: UsageModel) {
     HindsightCard(contentPadding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
+                Modifier.size(38.dp).clip(HindsightShapes.medium)
                     .background(hindsightColors().accentSoft),
                 contentAlignment = Alignment.Center
             ) {
@@ -496,7 +504,7 @@ internal fun CompactDesktopCard(model: UsageModel) {
                     color = hindsightColors().textMuted
                 )
             }
-            TextButton(onClick = { model.navigate(5) }) { Text("查看") }
+            TextButton(onClick = { model.navigate(Destination.Desktop) }) { Text("查看") }
         }
     }
 }
@@ -513,18 +521,18 @@ private fun platformLabel(value: String): String = when (value) {
 }
 
 private fun dateLabel(value: String): String = runCatching {
-    LocalDate.parse(value).format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA))
+    LocalDate.parse(value).format(DESKTOP_DATE)
 }.getOrDefault(value)
 
 private fun clock(millis: Long, zone: String): String {
     if (millis <= 0) return "—"
     val z = runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.systemDefault())
-    return Instant.ofEpochMilli(millis).atZone(z).format(DateTimeFormatter.ofPattern("HH:mm"))
+    return Instant.ofEpochMilli(millis).atZone(z).format(DESKTOP_CLOCK)
 }
 
 private fun timeLabel(millis: Long): String =
     Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern("M/d HH:mm"))
+        .format(DESKTOP_UPDATED)
 
 private fun percent(value: Long, total: Long): String =
     if (total > 0) "%.1f%%".format(Locale.CHINA, value.toDouble() / total * 100) else "0%"

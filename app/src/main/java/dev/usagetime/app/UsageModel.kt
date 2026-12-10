@@ -68,7 +68,10 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
     private val reportRequests=ReportRequestRunner<DisplayData>(
         scope=viewModelScope,
         onComputing={computing=it},
-        onError={e->loadError="读取记录失败：${e.message?:e.javaClass.simpleName}";message=loadError},
+        onError = { error ->
+            display = display.invalidateReport()
+            loadError = "读取记录失败：${error.message ?: error.javaClass.simpleName}"
+        },
         beginTrace={android.os.Trace.beginAsyncSection("UsageReport.load",it)},
         endTrace={android.os.Trace.endAsyncSection("UsageReport.load",it)})
     private var refreshJob:Job?=null
@@ -109,7 +112,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
                 reportSelection = selection
                 return
             }
-            if(selection.page==4)display=display.invalidateReport()
+            if(selection.destination == Destination.Categories)display=display.invalidateReport()
             reload()
         }
     }
@@ -121,10 +124,42 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         // An active request may still be displaying the previous date or metric.
         return if (reportRequests.isRunning) display.report == null else display.report != null
     }
-    fun navigate(page:Int){change{it.copy(page=if(page==5&&!showDesktopData)0 else page,detail=false,app=null,query="")}}
-    fun openApp(pkg:String){change{it.copy(page=1,detail=true,app=pkg,line=true,period=if(it.page==2){if(it.monthly)Period.MONTH else Period.WEEK}else it.period,anchor=if(it.page==2)it.compareA else it.anchor)}}
+    private var detailParent: Selection? = null
+
+    fun navigate(destination: Destination) = navigate(destination.id)
+
+    fun navigate(page: Int) {
+        val destination = Destination.fromId(page)
+        val target = if (destination == Destination.Desktop && !showDesktopData) Destination.Overview else destination
+        change { current ->
+            val parent = detailParent.takeIf { current.detail }
+            (parent ?: current).copy(page = target.id, detail = false, app = null,
+                metric = current.metric, legacy = current.legacy,
+                query = if (target == Destination.Apps) parent?.query.orEmpty() else "")
+        }
+        detailParent = null
+    }
+
+    var recentCompareApps by mutableStateOf(emptyList<String>())
+        private set
+
+    fun selectCompareApp(pkg: String?) {
+        if (pkg != null) recentCompareApps = (listOf(pkg) + recentCompareApps.filterNot { it == pkg }).take(8)
+        change { it.copy(compareApp = pkg) }
+    }
+
+    fun openApp(pkg: String) {
+        detailParent = selection.takeUnless { it.detail } ?: detailParent
+        change {
+            val comparing = it.destination == Destination.Compare
+            it.copy(page = Destination.Apps.id, detail = true, app = pkg, line = true,
+                period = if (comparing) (if (it.monthly) Period.MONTH else Period.WEEK) else it.period,
+                anchor = if (comparing) it.compareA else it.anchor)
+        }
+    }
+
     fun useDemo(value:Boolean){
-        if(selection.page==4)display=display.invalidateReport()
+        if(selection.destination == Destination.Categories)display=display.invalidateReport()
         demo=value
         now=wallClock()
         reload()
@@ -148,7 +183,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         showDesktopData=value
         desktopPullJob?.cancel()
         if(!value){
-            if(selection.page==5)navigate(0)
+            if(selection.destination == Destination.Desktop)navigate(0)
             return
         }
         desktopPullJob=viewModelScope.launch{
@@ -195,7 +230,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
 
     internal fun savedTodayPreview(): dev.usagetime.app.data.TodayPreview? {
         val s = selection
-        if (demo || !permitted || s.page != 0 || s.detail || s.period != Period.TODAY) return null
+        if (demo || !permitted || s.destination != Destination.Overview || s.detail || s.period != Period.TODAY) return null
         val clock = wallClock()
         val currentZone = ZoneId.systemDefault()
         if (s.anchor != Dates.date(clock, currentZone)) return null
@@ -270,13 +305,14 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         now=clock
         if(!selection.isReportPage){zone=z;reportRequests.stop();display=display.invalidateReport();loadError=null;return}
         reportRequests.cancel()
+        loadError = null
         val s=selection
         reportSelection=s
         val requestedAt=android.os.SystemClock.elapsedRealtimeNanos()
         val previewGeneration = store.todayPreview.generation
         reportRequests.submit(load={loadDisplay(s,isDemo,clock,z,includeConfirmed)}){result->
             display=result;zone=z;loadError=null
-            if (!isDemo && s.page == 0 && !s.detail && s.period == Period.TODAY && s.anchor == today) {
+            if (!isDemo && s.destination == Destination.Overview && !s.detail && s.period == Period.TODAY && s.anchor == today) {
                 result.report?.let { store.todayPreview.save(it, z, s.metric, s.legacy, includeConfirmed, previewGeneration) }
             }
             pendingDraw=result;drawRequestedAt=requestedAt;lastCpuDrawMillis=null

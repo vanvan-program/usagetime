@@ -19,30 +19,31 @@ class UsageFlowTest {
     private fun tab(label: String) = compose.onNode(hasText(label) and isSelectable())
 
     @Test fun demoStatisticsDetailsAndComparison(){
-        compose.waitUntil(10000){compose.onAllNodesWithText("先体验示例数据").fetchSemanticsNodes().isNotEmpty()}
-        compose.onNodeWithText("先体验示例数据").performClick()
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS7) }
         compose.waitUntil(10000){compose.onAllNodesWithText("使用趋势").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithText("示例数据").assertExists()
-        compose.onNodeWithText("7天").performClick()
-        val coverage = compose.onNodeWithContentDescription("记录覆盖详情")
-        compose.onNodeWithText("记录覆盖详情").assertDoesNotExist()
-        coverage.performClick()
-        compose.onNodeWithText("已确认").assertExists()
-        compose.onNodeWithText("未闭合").assertExists()
-        coverage.performClick()
-        compose.onNodeWithText("记录覆盖详情").assertDoesNotExist()
+        compose.onNodeWithText("7天").assertHeightIsAtLeast(androidx.compose.ui.unit.Dp(48f)).performClick()
+        compose.onNodeWithContentDescription("查看统计口径").performClick()
+        compose.onNodeWithText("数据说明").assertExists()
+        compose.onNodeWithText("记录覆盖详情").performScrollTo().assertExists()
+        compose.onNodeWithText("完成").performScrollTo().performClick()
         compose.onNodeWithText("折线").performScrollTo().performClick()
         tab("应用").performClick()
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("微信")
         compose.onNode(hasText("微信") and hasClickAction() and !hasSetTextAction()).performScrollTo().performClick()
         compose.onNodeWithContentDescription("返回应用列表").assertExists()
         compose.onNodeWithContentDescription("查看统计口径").performScrollTo().performClick()
-        compose.onNodeWithText("本期累计采用候选估计时长。").assertIsDisplayed()
+        val basis = if (model.showConfirmed) "本期累计包含精确记录和估算时长。" else "本期累计采用估算时长。"
+        compose.onNodeWithText(basis).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("完成").performScrollTo().performClick()
-        tab("应用").performClick()
+        compose.onNodeWithText("30天").performClick()
+        compose.runOnIdle { assertEquals(Period.DAYS30, model.selection.period) }
+        compose.onNodeWithContentDescription("返回应用列表").performClick()
+        compose.runOnIdle { assertEquals(Period.DAYS7, model.selection.period) }
         compose.onNode(hasSetTextAction()).assertExists()
         compose.onNodeWithContentDescription("返回应用列表").assertDoesNotExist()
-        tab("对比").performClick()
+        tab("分析").performClick()
         compose.onNodeWithText("月对比").performClick()
         compose.onNodeWithText("月对比").assertIsSelected()
         compose.onNode(hasText("完整", substring = true) and isSelectable()).performClick()
@@ -62,7 +63,8 @@ class UsageFlowTest {
             assertEquals(Period.CUSTOM, model.selection.period)
             assertEquals(today.minusDays(6) to today, model.selection.custom)
         }
-        tab("分类").performClick()
+        tab("分析").performClick()
+        tab("分类分布").performClick()
         compose.onNodeWithContentDescription("选择统计周期").performClick()
         compose.onNodeWithText("选择日期范围").assertExists()
         compose.onNodeWithText("取消").performClick()
@@ -85,11 +87,16 @@ class UsageFlowTest {
         compose.waitUntil(10_000) {
             model.selection.period == Period.DAYS30 && model.display.report != null && !model.computing && !model.busy
         }
+        // Prime the preferred analysis pane before checking same-range tab reuse.
+        tab("分析").performClick()
+        tab("分类分布").performClick()
+        compose.waitUntil(10_000) { model.selection.page == 4 && model.display.report != null && !model.computing }
+        tab("总览").performClick()
         val shared = compose.runOnIdle { model.display }
         assertTrue(shared.report!!.total > 0)
 
         repeat(3) {
-            for ((label, page) in listOf("应用" to 1, "分类" to 4, "总览" to 0)) {
+            for ((label, page) in listOf("应用" to 1, "分析" to 4, "总览" to 0)) {
                 tab(label).performClick()
                 compose.runOnIdle {
                     assertEquals(page, model.selection.page)
@@ -99,7 +106,8 @@ class UsageFlowTest {
             }
         }
 
-        tab("分类").performClick()
+        tab("分析").performClick()
+        tab("分类分布").performClick()
         compose.onNodeWithText("7天").performClick()
         compose.waitUntil(10_000) { model.display.report != null && !model.computing && !model.busy }
         val current = compose.runOnIdle { model.display.report!!.window }
@@ -119,6 +127,7 @@ class UsageFlowTest {
         try {
             compose.runOnIdle { model.useDemo(true); model.showDesktopData(true); model.navigate(3) }
             tab("电脑").assertDoesNotExist()
+            compose.onNodeWithText("同步与电脑数据").performScrollTo().performClick()
             compose.onNodeWithText("查看电脑用时").performScrollTo().performClick()
             tab("设置").assertIsSelected()
             compose.onNodeWithContentDescription("返回上一级").performClick()
@@ -155,7 +164,7 @@ class UsageFlowTest {
         assertEquals(45f, selectedPoint("柱状图"), 0f)
         compose.onNodeWithText("折线").performClick()
         assertEquals(45f, selectedPoint("折线图"), 0f)
-        compose.onNodeWithContentDescription("下一个数据点").performScrollTo().performClick()
+        findChart("折线图").performSemanticsAction(SemanticsActions.SetProgress) { action -> assertTrue(action(46f)) }
         assertEquals(46f, selectedPoint("折线图"), 0f)
     }
 

@@ -155,7 +155,7 @@ object DesktopSync {
         withContext(Dispatchers.IO) {
             if (!DesktopDataSettings.enabled(context)) return@withContext 0
             val config = PhoneSyncSettings(context).load()
-            require(config.enabled) { "请先在「设置 → 云端同步」启用同步" }
+            require(config.enabled) { "请先在「设置 → 同步与电脑数据」启用同步" }
             val status = context.getSharedPreferences("desktop-sync-status", Context.MODE_PRIVATE)
             status.edit { putString("message", "正在拉取电脑用时…").putString("error", null) }
             try {
@@ -193,7 +193,7 @@ object DesktopSync {
         catch (error: CancellationException) { throw error }
         catch (error: Exception) { throw IllegalStateException("无法连接 WebDAV，请检查地址和网络", error) }
         val hrefs = parseHrefs(listing)
-        if (hrefs.isEmpty()) throw IllegalStateException("云端还没有电脑数据，请先在 Hindsight 修改版里发布一次")
+        if (hrefs.isEmpty()) throw IllegalStateException("云端还没有电脑数据，请先在用时记桌面版里发布一次")
         val previous = readIndex(context)
         val devices = mutableListOf<DesktopDevice>()
         var downloaded = 0

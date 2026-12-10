@@ -20,11 +20,19 @@ import kotlin.math.abs
 internal fun UsageReport.unavailableTotalLabel(): String? {
     if (total > 0 || (buckets.isNotEmpty() && buckets.all { it.complete })) return null
     val observed = coveredMillis > 0 || buckets.any { it.available } || (quality?.provisional ?: 0L) > 0
-    return if (observed) "用时未定" else "暂无可用记录"
+    return if (observed) "用时待确认" else "暂无可用记录"
 }
 
 /** Pure presentation helpers shared across overview, apps, compare, and settings screens. */
+internal val dev.usagetime.core.UsageMetric.displayLabel: String
+    get() = if (this == dev.usagetime.core.UsageMetric.PRIMARY) "屏幕使用时长" else "前台显示时长"
+
 internal object UsagePresentation {
+    const val precise = "精确记录"
+    const val estimated = "估算"
+    const val unassigned = "无法归属"
+    const val ongoing = "进行中"
+
     private val sameYearDateFormatter = DateTimeFormatter.ofPattern("M月d日")
     private val crossYearDateFormatter = DateTimeFormatter.ofPattern("yyyy.M.d")
     private val hourTick = DateTimeFormatter.ofPattern("HH:mm")
@@ -74,9 +82,9 @@ internal object UsagePresentation {
 
     fun comparisonHeadline(diffMillis: Long, canCompare: Boolean, partial: Boolean): String = when {
         !canCompare -> "记录不足，暂时无法比较"
-        diffMillis == 0L -> "${if (partial) "可归属用时（含推断）" else "使用时长"}相同"
-        diffMillis < 0 -> "${if (partial) "可归属用时（含推断）" else ""}少用了 ${durationText(abs(diffMillis))}"
-        else -> "${if (partial) "可归属用时（含推断）" else ""}多用了 ${durationText(diffMillis)}"
+        diffMillis == 0L -> "${if (partial) "已统计用时" else "使用时长"}相同"
+        diffMillis < 0 -> "${if (partial) "已统计用时" else ""}少用了 ${durationText(abs(diffMillis))}"
+        else -> "${if (partial) "已统计用时" else ""}多用了 ${durationText(diffMillis)}"
     }
 
     fun comparisonDeltaPercent(currentTotal: Long, previousTotal: Long, canCompare: Boolean): String {

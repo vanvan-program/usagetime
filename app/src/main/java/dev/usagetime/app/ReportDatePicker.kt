@@ -107,7 +107,7 @@ internal fun ReportCalendarPicker(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 420.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp), color = c.card
+            shape = HindsightShapes.large, color = c.card
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -180,7 +180,7 @@ private fun ReportMonthDays(
                     val active = date in start..end
                     val enabled = date <= today
                     Box(
-                        Modifier.weight(1f).heightIn(min = 44.dp)
+                        Modifier.weight(1f).heightIn(min = 48.dp)
                             .clickable(enabled = enabled, role = Role.Button) { onPick(date) }
                             .semantics {
                                 contentDescription = date.format(spokenDate) + if (date == today) "，今天" else ""

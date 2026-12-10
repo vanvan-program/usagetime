@@ -36,13 +36,15 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+private val PREVIEW_TIME = DateTimeFormatter.ofPattern("HH:mm")
+
 @Composable
 internal fun SavedTodaySummary(preview: TodayPreview, label: String) {
     val time = Instant.ofEpochMilli(preview.at).atZone(ZoneId.systemDefault())
     HindsightCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text("今日$label", style = MaterialTheme.typography.labelLarge)
         Text(durationText(preview.total), style = MaterialTheme.typography.headlineLarge)
-        Text("上次汇总 ${time.format(DateTimeFormatter.ofPattern("HH:mm"))} · 正在更新",
+        Text("上次汇总 ${time.format(PREVIEW_TIME)} · 正在更新",
             style = MaterialTheme.typography.bodySmall, color = hindsightColors().textMuted)
     }
 }
@@ -62,8 +64,8 @@ internal fun ReportLoadingSkeleton() {
     }.drawWithCache {
         val unit = 1.dp.toPx()
         val width = size.width / unit
-        val base = if (colors.dark) Color(0xFF1E1E25) else Color(0xFFECE9F3)
-        val shine = if (colors.dark) Color(0xFF2A2A34) else Color(0xFFF7F5FC)
+        val base = colors.skeletonBase
+        val shine = colors.skeletonShine
         val shapes = Path()
         fun block(x: Float, y: Float, w: Float, h: Float, radius: Float = 8f) {
             if (w <= 0 || x + w <= 0 || x >= width) return
@@ -75,10 +77,7 @@ internal fun ReportLoadingSkeleton() {
         block(width - 32f, 12f, 32f, 32f)
         block(0f, 68f, 88f, 14f)
         block(0f, 92f, minOf(176f, width * .58f), 44f, 12f)
-        block(width - 66f, 68f, 66f, 66f, 33f)
-        val pill = minOf(118f, (width - 8f) / 2)
-        block(0f, 154f, pill, 30f, 15f)
-        block(pill + 8f, 154f, minOf(136f, width - pill - 8f), 30f, 15f)
+        block(0f, 154f, minOf(width * .66f, 200f), 14f)
         block(16f, 218f, 76f, 18f)
         block(width - 120f, 212f, 104f, 30f)
         block(16f, 258f, width - 32f, 148f, 12f)

@@ -272,7 +272,7 @@ internal fun AboutUpdateCard(
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "主要使用与屏幕可见是两个独立指标。其他应用的焦点及真实窗口遮挡无法由公开 UsageEvents 完全确认；单 resumed 仅作推断，多 resumed 无焦点证据时主要归属未知。桌面与系统界面排除。",
+            "屏幕使用时长按正在使用的应用统计，前台显示时长在分屏时可能重叠。无法判断正在使用哪个应用时，这段时间不归入任何应用。",
             style = MaterialTheme.typography.bodySmall,
             color = c.textMuted
         )

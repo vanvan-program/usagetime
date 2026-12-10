@@ -66,9 +66,9 @@ class OverviewEvidenceStoreTest {
             fun textAt(index:Int)=pointText(trend.buckets[index],null,false,window.end,trend.captions).second
             assertEquals("未记录",textAt(0))
             assertEquals("0分钟",textAt(1))
-            assertEquals("有记录，用时未定",textAt(3))
-            assertEquals("未闭合，用时未定",textAt(5))
-            assertEquals("部分记录，用时未定",textAt(6))
+            assertEquals("用时待确认",textAt(3))
+            assertEquals("进行中",textAt(5))
+            assertEquals("记录不完整",textAt(6))
             assertFalse(trend.buckets[6].available)
             assertEquals(hour, store.overviewEvidence(window, zone, metric, includeConfirmed = true, hourly = true).last().value)
             val daily = store.overviewEvidence(Window(start, start + day), zone, metric, false, false).single()

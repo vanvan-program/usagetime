@@ -1,31 +1,17 @@
 package dev.usagetime.app
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.usagetime.core.*
 import dev.usagetime.core.Period
@@ -122,9 +108,9 @@ internal fun makeCoverage(report:UsageReport, points:List<EvidencePoint>, period
         val available=millis>0 || if(exactHours)allZero && hasRecord && !missing else bucket.available && bucket.complete
         trend+=bucket.copy(millis=millis,available=available)
         if(!available && hasRecord)captions[bucket.start]=when{
-            missing -> "部分记录，用时未定"
-            mask and OverviewEvidence.OPEN!=0 -> "未闭合，用时未定"
-            else -> "有记录，用时未定"
+            missing -> "记录不完整"
+            mask and OverviewEvidence.OPEN!=0 -> "进行中"
+            else -> "用时待确认"
         }
     }
     repeat(future.size){columns+=CoverageCell(0,false,false,true)}
@@ -151,7 +137,7 @@ internal fun uncheckedOverviewTrend(buckets:List<Bucket>,clock:Long):OverviewTre
     val captions=HashMap<Long,String>()
     val safe=buckets.map{bucket->
         if(bucket.start>=clock || bucket.millis>0 || bucket.complete)return@map bucket
-        captions[bucket.start]="证据不足"
+        captions[bucket.start]="记录不完整"
         if(bucket.available)bucket.copy(available=false) else bucket
     }
     return OverviewTrend(safe,captions)
@@ -220,82 +206,22 @@ internal fun rememberOverviewInsights(model:UsageModel, report:UsageReport):Over
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-internal fun OverviewInsightStrip(insights: OverviewInsights?, window: Window) {
-    val c = hindsightColors()
-    val comparison = insights?.comparison
-    val comparable = comparison != null && comparison.matched > 0
-    val change = if (comparable) comparison!!.current - comparison.previous else 0L
-    val tint = when {
-        change > 0L -> c.warning
-        change < 0L -> c.success
-        else -> c.textMuted
+internal fun OverviewInsightStrip(insights: OverviewInsights?, dailyAverage: Long?, onDetails: () -> Unit) {
+    val colors = hindsightColors()
+    val comparison = insights?.comparison?.takeIf { it.matched > 0 }
+    val delta = comparison?.let { it.current - it.previous }
+    val change = when {
+        delta == null -> null
+        delta > 0 -> "↑ 多用 ${durationText(delta)}"
+        delta < 0 -> "↓ 少用 ${durationText(-delta)}"
+        else -> "与上期持平"
     }
-    val changeText = when {
-        insights == null -> "读取中"
-        !comparable -> if (insights.compareNote == "正在比较") "正在比较" else "暂无可比数据"
-        change == 0L -> "持平"
-        change > 0L -> "↑ 多用 " + durationText(change)
-        else -> "↓ 少用 " + durationText(-change)
-    }
-    var explain by rememberSaveable(window.start, window.end) { mutableStateOf(false) }
-    var expanded by rememberSaveable(window.start, window.end) { mutableStateOf(false) }
-    val cells = insights?.cells.orEmpty()
-    val complete = cells.isNotEmpty() && cells.any { it.recorded } && cells.none { it.missing }
-    val coverageLabel = when {
-        insights == null -> "读取覆盖"
-        cells.isEmpty() -> "记录覆盖"
-        complete && insights.coverageNote.isEmpty() -> insights.counts.replace("段有记录", "段完整")
-        else -> insights.counts
-    }
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Row(
-            Modifier.clip(CircleShape).clickable(enabled = insights != null, role = Role.Button) { explain = true }
-                .heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                Modifier.background(tint.copy(alpha = 0.11f), CircleShape).padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(changeText, style = MaterialTheme.typography.labelMedium, color = tint, fontWeight = FontWeight.SemiBold)
-                Text("较上期", style = MaterialTheme.typography.labelSmall, color = tint)
-                Icon(Icons.Outlined.Info, "查看较上期同段说明", Modifier.size(13.dp), tint = tint)
-            }
-        }
-        val arrow by animateFloatAsState(if (expanded) 180f else 0f, label = "覆盖详情箭头")
-        Row(
-            Modifier.clip(CircleShape).clickable(role = Role.Button) { expanded = !expanded }
-                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-                .heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                Modifier.background(c.card, CircleShape).border(1.dp, c.border, CircleShape)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                val indicator = when {
-                    cells.isEmpty() -> c.textFaint
-                    complete && insights?.coverageNote.isNullOrEmpty() -> c.success
-                    else -> c.warning
-                }
-                Spacer(Modifier.size(7.dp).background(indicator, CircleShape))
-                Text(coverageLabel, style = MaterialTheme.typography.labelMedium, color = c.textMuted)
-                Icon(Icons.Outlined.KeyboardArrowDown, "记录覆盖详情", Modifier.size(15.dp).rotate(arrow), tint = c.textMuted)
-            }
-        }
-    }
-    AnimatedVisibility(expanded) { OverviewCoverage(insights) }
-    if (explain && insights != null) {
-        ModalBottomSheet(onDismissRequest = { explain = false }, containerColor = c.card) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("较上期同段", style = MaterialTheme.typography.titleLarge)
-                Text(comparisonExplanation(insights), style = MaterialTheme.typography.bodyMedium, color = c.textMuted)
-                TextButton(onClick = { explain = false }) { Text("知道了") }
-            }
-        }
+    val subtitle = listOfNotNull(change?.let { "$it · 较上期同期" }, dailyAverage?.let { "日均 ${durationText(it)}" })
+    if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "),
+        color = colors.changeColor(delta ?: 0, comparison?.previous ?: 0),
+        style = MaterialTheme.typography.bodySmall)
+    if (insights?.cells?.any { !it.future && it.missing } == true) {
+        TextButton(onClick = onDetails, contentPadding = PaddingValues(0.dp)) { Text("部分时段无记录 ›", color = colors.warning) }
     }
 }
 
@@ -310,7 +236,7 @@ internal fun comparisonExplanation(insights:OverviewInsights):String {
 internal fun OverviewCoverage(insights:OverviewInsights?) {
     val colors=hindsightColors()
     val cells=insights?.cells.orEmpty()
-    val shape = RoundedCornerShape(14.dp)
+    val shape = HindsightShapes.large
     Column(Modifier.fillMaxWidth().background(colors.card, shape).border(1.dp, colors.border, shape)
         .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("记录覆盖详情", style = MaterialTheme.typography.titleSmall, color = colors.textStrong)
@@ -318,7 +244,7 @@ internal fun OverviewCoverage(insights:OverviewInsights?) {
             Text(insights?.coverageNote?:"正在读取分段证据",style=MaterialTheme.typography.bodySmall,color=colors.textMuted)
         }else{
             val flags=listOf(OverviewEvidence.CONFIRMED,OverviewEvidence.INFERRED,OverviewEvidence.UNKNOWN,OverviewEvidence.OPEN)
-            val labels=listOf("已确认","候选估计","无法确定","未闭合")
+            val labels=listOf(UsagePresentation.precise,UsagePresentation.estimated,UsagePresentation.unassigned,UsagePresentation.ongoing)
             val palette=listOf(colors.mint,colors.accent,colors.gold,colors.sky)
             flags.forEachIndexed{index,flag->
                 val marked=remember(cells,flag){cells.count{it.flags and flag!=0}}

@@ -20,6 +20,19 @@ import org.junit.Test
 class UsageChartReadingTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun earlierSnapshotOfTodayStaysInProgressAfterRefresh() {
+        val hour = 3_600_000L
+        val buckets = listOf(Bucket(0, 3 * hour, "今天", 60_000L, false, true))
+        compose.setContent {
+            HindsightTheme(dark = false) {
+                UsageChart(buckets, now = 4 * hour, zone = java.time.ZoneOffset.UTC)
+            }
+        }
+        val chart = compose.onNode(hasContentDescription("含进行中的时段", substring = true))
+        chart.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+        compose.onNodeWithText("今天 · 进行中 · 1分钟").assertIsDisplayed()
+    }
+
     @Test fun floatingTextAndItsAccessibleLayoutFollowTheSelectedBucket() {
         val buckets = listOf(
             Bucket(0, 1, "第一个时段", 0, true, true),
@@ -28,7 +41,7 @@ class UsageChartReadingTest {
         compose.setContent {
             HindsightTheme(dark = false) {
                 Box(Modifier.width(124.dp)) {
-                    UsageChart(buckets, leftCaptions = mapOf(1L to "证据不足"))
+                    UsageChart(buckets, leftCaptions = mapOf(1L to "记录不完整"))
                 }
             }
         }
@@ -37,7 +50,7 @@ class UsageChartReadingTest {
             chart.performSemanticsAction(SemanticsActions.SetProgress) { action ->
                 assertTrue(action(index.toFloat()))
             }
-            val value = if (index == 0) "0分钟" else "证据不足"
+            val value = if (index == 0) "0分钟" else "记录不完整"
             val expected = "${buckets[index].label} · $value"
             val chip = compose.onNodeWithText(expected)
             chip.assertIsDisplayed()

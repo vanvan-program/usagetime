@@ -14,13 +14,27 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class UsagePresentationTest {
+    @Test fun chartTicksUseWholeStepsAndOneUnit() {
+        for (peak in listOf(0L, 59_000L, 1_750_000L, 24_000_000L, 1_000_000_000_000L)) {
+            val scale = chartScale(peak)
+            assertTrue(scale.topMillis >= peak)
+            assertTrue(scale.intervals in 2..4)
+            val unit = scale.label(1).last()
+            for (tick in 1..scale.intervals) {
+                assertEquals(unit, scale.label(tick).last())
+                assertEquals(tick * scale.stepMinutes, scale.label(tick).dropLast(1).toLong() * if (unit == '时') 60 else 1)
+            }
+        }
+        assertEquals("8时", chartScale(24_000_000L).label(4))
+    }
+
     private val zone = ZoneId.of("Asia/Shanghai")
 
     @Test fun zeroTotalsInCategoriesAndComparisonRequireCoverageOfEveryBucket() {
         val idle = Bucket(0, 100, "1", 0, true, true)
         val gap = Bucket(100, 200, "2", 0, false, false)
         val partial = UsageReport(Window(0, 200), listOf(idle, gap), emptyList(), 100, false)
-        assertEquals("用时未定", partial.unavailableTotalLabel())
+        assertEquals("用时待确认", partial.unavailableTotalLabel())
         assertEquals("暂无可用记录", UsageReport(Window(100, 200), listOf(gap), emptyList(), 0, false).unavailableTotalLabel())
         assertNull(UsageReport(Window(0, 100), listOf(idle), emptyList(), 100, true).unavailableTotalLabel())
         assertNull(partial.copy(apps = listOf(AppTotal("sample", 10))).unavailableTotalLabel())
@@ -109,8 +123,8 @@ class UsagePresentationTest {
         assertEquals("缺失不是零", UsagePresentation.comparisonDeltaPercent(0L, 100L, canCompare = false))
 
         assertEquals("使用时长相同", UsagePresentation.comparisonHeadline(0L, canCompare = true, partial = false))
-        assertEquals("可归属用时（含推断）相同", UsagePresentation.comparisonHeadline(0L, canCompare = true, partial = true))
-        assertEquals("可归属用时（含推断）多用了 2分钟", UsagePresentation.comparisonHeadline(120_000L, canCompare = true, partial = true))
+        assertEquals("已统计用时相同", UsagePresentation.comparisonHeadline(0L, canCompare = true, partial = true))
+        assertEquals("已统计用时多用了 2分钟", UsagePresentation.comparisonHeadline(120_000L, canCompare = true, partial = true))
         assertEquals("少用了 1分钟", UsagePresentation.comparisonHeadline(-60_000L, canCompare = true, partial = false))
 
         assertEquals("+100.0%", UsagePresentation.comparisonDeltaPercent(200L, 100L, canCompare = true))

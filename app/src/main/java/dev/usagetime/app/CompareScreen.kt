@@ -19,11 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,7 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +49,7 @@ import kotlin.math.abs
 
 private val MONTH_YEAR_FORMATTER = DateTimeFormatter.ofPattern("yyyy年M月")
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun CompareScreen(model: UsageModel) {
     val c = hindsightColors()
@@ -78,6 +75,7 @@ internal fun CompareScreen(model: UsageModel) {
     val changes = remember(r?.apps, other?.apps) {
         UsagePresentation.compareAppDeltas(r?.apps.orEmpty(), other?.apps.orEmpty())
     }
+    val baselineByApp = remember(other?.apps) { other?.apps.orEmpty().associate { it.app to it.millis } }
     var menu by remember { mutableStateOf(false) }
     val unit = if (s.monthly) "月" else "周"
     val packages = remember(model.display.all?.apps, r?.apps, model.display.allOther?.apps, other?.apps) {
@@ -86,6 +84,30 @@ internal fun CompareScreen(model: UsageModel) {
             .distinct()
     }
 
+    if (menu) {
+        var search by rememberSaveable { mutableStateOf("") }
+        val choices = remember(packages, model.recentCompareApps, search, model.labelRevision) {
+            (model.recentCompareApps.filter { it in packages } + packages).distinct().filter {
+                model.label(it).contains(search, ignoreCase = true) || it.contains(search, ignoreCase = true)
+            }
+        }
+        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { menu = false }, containerColor = c.card) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = HindsightSpacing.lg)) {
+                Text("选择应用", style = MaterialTheme.typography.titleLarge)
+                HindsightSearchField(search, { search = it }, "搜索应用名称或包名")
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    item(key = "all") {
+                        SettingRow("全部应用", "比较两个周期的总用时", onClick = { model.selectCompareApp(null); menu = false })
+                    }
+                    items(choices.size, key = { choices[it] }) { index ->
+                        val pkg = choices[index]
+                        SettingRow(model.label(pkg), pkg, onClick = { model.selectCompareApp(pkg); menu = false })
+                    }
+                    if (choices.isEmpty()) item(key = "empty") { EmptyHint("没有找到对应的应用") }
+                }
+            }
+        }
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LocalPageBottomPadding.current),
@@ -152,24 +174,6 @@ internal fun CompareScreen(model: UsageModel) {
                             )
                             Icon(Icons.Outlined.ArrowDropDown, null, modifier = Modifier.size(17.dp))
                         }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("全部应用") },
-                                onClick = {
-                                    model.change { it.copy(compareApp = null) }
-                                    menu = false
-                                }
-                            )
-                            packages.forEach { pkg ->
-                                DropdownMenuItem(
-                                    text = { Text(model.label(pkg)) },
-                                    onClick = {
-                                        model.change { it.copy(compareApp = pkg) }
-                                        menu = false
-                                    }
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -180,12 +184,7 @@ internal fun CompareScreen(model: UsageModel) {
                 val canCompare = currentUnavailable == null && otherUnavailable == null
                 val partial = !r.fullyCovered || !other.fullyCovered
                 var showQuality by rememberSaveable(r.window.start, other.window.start) { mutableStateOf(false) }
-                HindsightCard(
-                    contentPadding = 14.dp,
-                    background = Brush.linearGradient(
-                        listOf(c.accentSoft, c.peachSoft)
-                    )
-                ) {
+                HindsightCard(contentPadding = 14.dp) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                         CompareTotal("统计$unit", currentUnavailable ?: durationText(r.total), c.accentDeep, Modifier.weight(1f))
                         CompareTotal("对照$unit", otherUnavailable ?: durationText(other.total), c.peachDeep, Modifier.weight(1f))
@@ -197,7 +196,7 @@ internal fun CompareScreen(model: UsageModel) {
                         Text(UsagePresentation.comparisonHeadline(diff, canCompare, partial), Modifier.weight(1f),
                             style = MaterialTheme.typography.titleSmall, color = c.textStrong)
                         if (canCompare) {
-                            val tint = when { diff > 0 -> c.warning; diff < 0 -> c.success; else -> c.textMuted }
+                            val tint = c.changeColor(diff, other.total)
                             val change = UsagePresentation.comparisonDeltaPercent(r.total, other.total, true)
                             HindsightBadge(change.replace("+", "↑ ").replace("-", "↓ "), tint, tint.copy(alpha = 0.12f))
                         }
@@ -216,7 +215,7 @@ internal fun CompareScreen(model: UsageModel) {
             }
             item {
                 HindsightCard(contentPadding = 14.dp) {
-                    HindsightCardTitle("周期趋势", "拖动查看两期用时") {
+                    HindsightCardTitle("周期趋势", "点选或长按后拖动查看用时") {
                         UnderlineTabs(
                             labels = listOf("柱状", "折线"),
                             selected = if (s.line) 1 else 0,
@@ -232,7 +231,7 @@ internal fun CompareScreen(model: UsageModel) {
                     }
                     val left = remember(r, s.compareA, period, s.same, model.now, model.zone) { chartBuckets(r, s.compareA) }
                     val right = remember(other, s.compareB, period, s.same, model.now, model.zone) { chartBuckets(other, s.compareB) }
-                    UsageChart(left, right, s.line, now = model.now) {
+                    UsageChart(left, right, s.line, now = model.now, zone = model.zone, onEmptyAction = model::refresh) {
                         StatusDot("统计$unit", c.accent)
                         Spacer(Modifier.width(16.dp))
                         StatusDot(if (s.line) "对照$unit · 虚线" else "对照$unit", c.peach)
@@ -240,7 +239,7 @@ internal fun CompareScreen(model: UsageModel) {
                     if (!r.fullyCovered || !other.fullyCovered) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "含推断或未知区间；差异不代表确定的全部实际用时。",
+                            "部分时段记录不完整，差值仅供参考。",
                             style = MaterialTheme.typography.labelSmall,
                             color = c.textMuted
                         )
@@ -284,7 +283,7 @@ internal fun CompareScreen(model: UsageModel) {
                                     Text(
                                         "${if (diff > 0) "+" else if (diff < 0) "−" else ""}${durationText(abs(diff))}",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (diff > 0) c.warning else if (diff < 0) c.success else c.textMuted,
+                                        color = c.changeColor(diff, baselineByApp[pkg] ?: 0L),
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -326,7 +325,7 @@ private fun CompareDateCard(
     Surface(
         onClick = onClick,
         modifier = modifier.heightIn(min = 66.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = HindsightShapes.large,
         color = soft,
         border = BorderStroke(1.dp, tint.copy(alpha = 0.18f))
     ) {
