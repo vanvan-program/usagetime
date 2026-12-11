@@ -30,6 +30,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
     var safetyInfo by mutableStateOf<dev.usagetime.app.data.UsageStore.StorageInfo?>(null);private set
     var safetyInfoLoadFailed by mutableStateOf(false);private set
     private var safetyInfoJob:Job?=null
+    var systemHistoryTotalDays by mutableIntStateOf(0);private set
     private val initialDate=Dates.date(wallClock(),ZoneId.systemDefault())
     var selection by mutableStateOf(Selection(
         period=Period.TODAY,
@@ -291,6 +292,34 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
             try{safetyInfo=store.storageInfo()}
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){safetyInfoLoadFailed=true}
+        }
+    }
+    fun refreshSystemHistoryCount(){
+        if(demo)return
+        viewModelScope.launch{
+            systemHistoryTotalDays = runCatching { store.totalSystemHistoryDays() }.getOrDefault(systemHistoryTotalDays)
+        }
+    }
+    fun importSystemHistory(){
+        if(demo || refreshJob?.isActive == true)return
+        refreshJob = viewModelScope.launch{
+            busy = true
+            try{
+                if(!store.permitted()){
+                    message = "请先授予使用情况访问权限"
+                    return@launch
+                }
+                val result = store.importSystemHistory(manual = true)
+                systemHistoryTotalDays = result.totalSystemDays
+                message = when{
+                    result.importedDays > 0 -> "已从系统历史补入安装前 ${result.importedDays} 天应用用时（按天汇总）"
+                    result.totalSystemDays > 0 -> "未发现更多可补入的安装前系统历史（已保存 ${result.totalSystemDays} 天）"
+                    else -> "系统暂未保留更早的按天应用用时记录"
+                }
+                if(result.importedDays > 0)UsageWidgetProvider.requestUpdate(getApplication())
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){message = "导入系统历史失败：${e.message}"}
+            finally{busy = false}
         }
     }
     fun fullBackupExported(){store.noteFullExport();updateSafetyInfo()}

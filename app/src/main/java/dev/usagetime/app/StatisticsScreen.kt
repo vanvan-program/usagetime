@@ -453,6 +453,19 @@ private fun SummaryCard(model: UsageModel, report: UsageReport, insights: Overvi
                 }, color = colors.textMuted)
                 Text("记录范围 · " + UsagePresentation.windowLabel(report.window, model.zone, Dates.date(model.now, model.zone).year))
                 Text("有记录 ${model.display.recordedDays} 天 · ${report.apps.size} 个应用")
+                var systemHistoryDays by remember(report.window, model.zone, model.demo) { mutableStateOf(0) }
+                LaunchedEffect(report.window, model.zone, model.demo) {
+                    systemHistoryDays = if (model.demo) 0 else runCatching {
+                        model.store.systemHistoryDays(report.window, model.zone)
+                    }.getOrDefault(0)
+                }
+                if (systemHistoryDays > 0) {
+                    Text(
+                        "含 $systemHistoryDays 天系统安装前按天汇总（估算，不含小时分布）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
                 if (available && model.display.recordedDays > 0) {
                     Text("已记录日均 · " + durationText(report.total / model.display.recordedDays))
                 }

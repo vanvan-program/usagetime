@@ -175,6 +175,7 @@ internal fun SettingsScreen(
                 }
             }
             SettingsSection.Backup -> {
+                LaunchedEffect(model.demo) { if (!model.demo) model.refreshSystemHistoryCount() }
                 SectionLabel("数据管理")
                 HindsightCard {
                     SettingRow(
@@ -186,6 +187,16 @@ internal fun SettingsScreen(
                     model.safetyInfo?.warning?.let {
                         Text(it, style = MaterialTheme.typography.labelSmall, color = c.danger)
                     }
+                    HindsightDivider()
+                    SettingRow(
+                        title = "导入系统安装前历史",
+                        subtitle = if (model.systemHistoryTotalDays > 0)
+                            "已导入 ${model.systemHistoryTotalDays} 天 · 再次检查系统保留的按天汇总"
+                        else
+                            "从系统读取安装前保留的按天汇总，不覆盖已有记录",
+                        onClick = model::importSystemHistory,
+                        enabled = !model.demo && !model.busy
+                    )
                     HindsightDivider()
                     SettingRow(
                         title = "导出完整备份",

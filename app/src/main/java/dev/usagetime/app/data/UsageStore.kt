@@ -1015,7 +1015,107 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
                 preferences.edit { putString("safety-warning", "安全副本尚未更新：${e.message}") }
             }
         }
+        if (result == COLLECTION_SAVED && !preferences.getBoolean("system-history-imported", false)) {
+            runCatching { importSystemHistory(manual = false) }
+        }
     }}
+    data class SystemHistoryImportResult(
+        val importedDays: Int,
+        val totalSystemDays: Int,
+        val firstDay: Long?,
+        val lastDay: Long?
+    )
+    suspend fun systemHistoryDays(window: Window, zone: ZoneId): Int = withContext(Dispatchers.IO) {
+        mutex.withLock { dualHistory.systemHistoryDays(zone.id, window.start, window.end) }
+    }
+    suspend fun totalSystemHistoryDays(): Int = withContext(Dispatchers.IO) {
+        mutex.withLock { dualHistory.totalSystemHistoryDays() }
+    }
+    /**
+     * Imports Android UsageStatsManager INTERVAL_DAILY summaries strictly older than any local
+     * detailed events on this device, stored as durable SYSTEM_STATS seals without touching local detail.
+     */
+    suspend fun importSystemHistory(manual: Boolean = false): SystemHistoryImportResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!permitted()) {
+                return@withLock SystemHistoryImportResult(0, dualHistory.totalSystemHistoryDays(), null, null)
+            }
+            if (!manual && preferences.getBoolean("system-history-imported", false)) {
+                return@withLock SystemHistoryImportResult(0, dualHistory.totalSystemHistoryDays(), null, null)
+            }
+            ensureWriteSpace()
+            val now = System.currentTimeMillis()
+            val zone = ZoneId.systemDefault()
+            val todayStart = Dates.midnight(Dates.date(now, zone), zone)
+            val earliestEventDay = dual.firstEvent()?.let { Dates.midnight(Dates.date(it, zone), zone) }
+            val earliestDetailDay = dual.first()?.let { Dates.midnight(Dates.date(it, zone), zone) }
+            val cutoffDayStart = listOfNotNull(todayStart, earliestEventDay, earliestDetailDay).min()
+            val lookbackStart = Dates.midnight(
+                Dates.date(cutoffDayStart, zone).minusDays(SystemHistoryImport.MAX_LOOKBACK_DAYS),
+                zone
+            )
+            val manager = context.getSystemService(UsageStatsManager::class.java)
+            val rawStats = runCatching {
+                manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, lookbackStart, cutoffDayStart).orEmpty()
+            }.getOrDefault(emptyList())
+            val buckets = rawStats.map { stat ->
+                SystemUsageBucket(
+                    app = stat.packageName.orEmpty(),
+                    firstTimeStamp = stat.firstTimeStamp,
+                    lastTimeStamp = stat.lastTimeStamp,
+                    foregroundMillis = stat.totalTimeInForeground
+                )
+            }
+            val days = SystemHistoryImport.buildDays(
+                buckets = buckets,
+                cutoffDayStart = cutoffDayStart,
+                zone = zone,
+                excluded = launcherPackages()
+            )
+            var importedDays = 0
+            var firstImported: Long? = null
+            var lastImported: Long? = null
+            if (days.isNotEmpty()) {
+                database.withTransaction {
+                    for (day in days) {
+                        val hasPrimary = dualHistory.seal(zone.id, day.dayStart, UsageMetric.PRIMARY.name) != null
+                        val hasVisible = dualHistory.seal(zone.id, day.dayStart, UsageMetric.VISIBLE.name) != null
+                        if (hasPrimary || hasVisible) continue
+                        HistoryRetention.save(
+                            database,
+                            HistoryRetention.rows(day.primaryCells, UsageMetric.PRIMARY, zone),
+                            SystemHistoryImport.ORIGIN
+                        )
+                        HistoryRetention.save(
+                            database,
+                            HistoryRetention.rows(day.visibleCells, UsageMetric.VISIBLE, zone),
+                            SystemHistoryImport.ORIGIN
+                        )
+                        importedDays++
+                        if (firstImported == null) firstImported = day.dayStart
+                        lastImported = day.dayStart
+                    }
+                    if (importedDays > 0) {
+                        dual.deleteMonthsFrom(0)
+                        dual.deleteDaysFrom(0)
+                        log(now, "SYSTEM_HISTORY_IMPORTED", "Imported $importedDays pre-install day(s)")
+                    }
+                }
+            }
+            preferences.edit { putBoolean("system-history-imported", true) }
+            if (importedDays > 0) {
+                watermark.recordFull()
+                persistWatermark()
+                publishReportRevision()
+            }
+            SystemHistoryImportResult(
+                importedDays = importedDays,
+                totalSystemDays = dualHistory.totalSystemHistoryDays(),
+                firstDay = firstImported,
+                lastDay = lastImported
+            )
+        }
+    }
     private class SyncTimings{var replayMs=0L;var summaryMs=0L;var replaySpan=0L;var replayStart=0L}
     /** Replay saved evidence, invalidate report caches and seal completed days in the caller's transaction. */
     private suspend fun recomputeInsideTransaction(now:Long,elapsed:Long,boot:String,zone:ZoneId,requestedStart:Long,cutCandidate:Long,homes:Set<String>,timings:SyncTimings,clockUncertainty:Long=0):Long?{

@@ -36,6 +36,10 @@ interface HistoryDao {
     @Query("DELETE FROM history_days WHERE zone=:zone AND dayStart=:start AND metric=:metric")
     suspend fun removeDay(zone:String,start:Long,metric:String)
     @Query("SELECT MIN(dayStart) FROM history_seals") suspend fun first():Long?
+    @Query("SELECT COUNT(DISTINCT dayStart) FROM history_seals WHERE zone=:zone AND origin='SYSTEM_STATS' AND dayStart>=:start AND dayStart<:end")
+    suspend fun systemHistoryDays(zone:String,start:Long,end:Long):Int
+    @Query("SELECT COUNT(DISTINCT dayStart) FROM history_seals WHERE origin='SYSTEM_STATS'")
+    suspend fun totalSystemHistoryDays():Int
     @Query("SELECT * FROM retention_state WHERE id=0") suspend fun state():RetentionState?
     @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun state(state:RetentionState)
 }
@@ -77,7 +81,7 @@ object HistoryRetention {
         rows.forEach{Evidence.valueOf(it.evidence)}
         require(rows.count{it.app==DailyMetrics.SUMMARY&&it.evidence==Evidence.UNKNOWN.name}==1)
         require(rows.count{it.app==DailyMetrics.OBSERVED&&it.evidence==Evidence.CONFIRMED.name}==1)
-        require(seal.origin in setOf("LOCAL","IMPORTED"))
+        require(seal.origin in setOf("LOCAL","IMPORTED",SystemHistoryImport.ORIGIN))
     }
     suspend fun save(db:UsageDatabase,rows:List<HistoryDay>,origin:String="LOCAL"){
         check(db.inTransaction())
