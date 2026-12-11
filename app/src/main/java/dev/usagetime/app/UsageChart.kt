@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -198,7 +199,20 @@ fun UsageChart(
         ).joinToString("　")
     }
     Column {
-        if (selection.intValue >= 0) FloatingChartReading(readings, selection, count)
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 28.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (selection.intValue >= 0) {
+                FloatingChartReading(readings, selection, count)
+            } else {
+                Text(
+                    "点选或长按拖动查看时段",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textFaint
+                )
+            }
+        }
         Box(
             Modifier
                 .fillMaxWidth()
@@ -220,7 +234,10 @@ fun UsageChart(
                     }
                 }
                 .pointerInput(selection, count) {
-                    detectTapGestures { selection.intValue = bucketAt(it.x, count) }
+                    detectTapGestures {
+                        val tapped = bucketAt(it.x, count)
+                        selection.intValue = if (selection.intValue == tapped) -1 else tapped
+                    }
                 }
                 .pointerInput(selection, count) {
                     detectDragGesturesAfterLongPress(

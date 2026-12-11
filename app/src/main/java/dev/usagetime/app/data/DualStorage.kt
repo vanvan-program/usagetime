@@ -127,7 +127,7 @@ data class MonthMeasure(val monthStart:Long,val monthEnd:Long,val app:String?,va
     @Query("SELECT COUNT(*) FROM daily_usage") suspend fun dailyCount():Long
     @Query("DELETE FROM daily_usage WHERE algorithm!=3 OR zone!=:zone OR dayStart<(SELECT MIN(dayStart) FROM (SELECT dayStart FROM daily_usage WHERE zone=:zone ORDER BY dayStart DESC LIMIT :maxRows))") suspend fun trimCache(zone:String,maxRows:Int=500000)
     @Query("DELETE FROM diagnostic_logs WHERE code NOT IN (:critical) AND id NOT IN (SELECT id FROM diagnostic_logs ORDER BY time DESC LIMIT :keep)") suspend fun trimDiagnostics(critical:List<String>,keep:Int=10000)
-    @Query("DELETE FROM sync_checkpoints WHERE algorithm=2 AND time<:before AND time NOT IN (SELECT MAX(time) FROM sync_checkpoints WHERE algorithm=2 GROUP BY time/86400000)") suspend fun compactCheckpoints(before:Long)
+    @Query("DELETE FROM sync_checkpoints WHERE algorithm=2 AND time<:floor") suspend fun deleteCompactedCheckpoints(floor:Long)
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun events(values:List<StoredEvent>):List<Long>
     @Query("SELECT * FROM usage_events WHERE time>=:start AND time<:end AND source!='LEGACY_IMPORT' ORDER BY time,id") suspend fun events(start:Long,end:Long):List<StoredEvent>
     @Query("UPDATE usage_intervals SET evidence=:evidence, provisional=0, refs=refs||:ending, reason=replace(reason,'_OPEN_TAIL','') WHERE algorithm=2 AND metric=:metric AND app=:app AND start<:at AND `end`<=:at AND (provisional=1 OR (:evidence='UNKNOWN' AND evidence!='UNKNOWN')) AND instr(','||refs||',',',proof:'||:origin||',')>0 AND ((:prefix='EXPLICIT%' AND reason LIKE 'EXPLICIT%') OR (:prefix='%' AND reason NOT LIKE 'EXPLICIT%'))")

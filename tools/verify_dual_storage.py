@@ -126,12 +126,15 @@ assert db.execute("SELECT COUNT(*) FROM diagnostic_logs WHERE id='gap-old'").fet
 assert db.execute("SELECT COUNT(*) FROM diagnostic_logs WHERE id='noise1'").fetchone()[0]==0
 print('PASS: diagnostic retention preserves critical gap evidence')
 compact=next(q for q in maintenance_queries if q.startswith('DELETE FROM sync_checkpoints WHERE algorithm=2 AND time<'))
-for time in [1000,2000,172801000]:db.execute('INSERT OR REPLACE INTO sync_checkpoints VALUES (?,?,?,?,?,?,?)',(time,'{}',time,1,'boot','UTC',2))
-db.execute(compact,dict(before=86400000))
-assert db.execute('SELECT time FROM sync_checkpoints ORDER BY time').fetchall()==[(2000,),(172801000,)]
+boundary = 16 * 3600000  # Asia/Shanghai midnight in epoch milliseconds
+for time in (1000, boundary, boundary + 1000, boundary + 2000):
+    db.execute('INSERT OR REPLACE INTO sync_checkpoints VALUES (?,?,?,?,?,?,?)',(time,'{}',time,1,'boot','Asia/Shanghai',2))
+db.execute("INSERT OR REPLACE INTO sync_checkpoints VALUES (-1,'{}',0,-1,'','',0)")
+db.execute(compact,dict(floor=boundary))
+assert db.execute('SELECT time FROM sync_checkpoints ORDER BY time').fetchall()==[(-1,),(boundary,),(boundary+1000,),(boundary+2000,)]
 assert db.execute('SELECT COUNT(*) FROM usage_events').fetchone()[0]==1
 assert db.execute("SELECT COUNT(*) FROM intervals WHERE app='fixture.app'").fetchone()[0]==1
-print('PASS: checkpoint compaction keeps daily/latest state without deleting usage evidence')
+print('PASS: checkpoint compaction preserves metadata, the committed floor and every subsequent replay anchor')
 
 exists=next(q for q in re.findall(r'@Query\("([^"\n]+)"\)',store_source) if q.startswith('SELECT EXISTS'))
 assert fixture.execute(exists,dict(start=2000,end=3000)).fetchone()[0]==0
@@ -162,7 +165,7 @@ latest_query=next(q for q in queries if q.startswith('SELECT * FROM sync_checkpo
 metadata_query=next(q for q in queries if q.startswith('SELECT state FROM sync_checkpoints WHERE time=-1'))
 assert db.execute(latest_query).fetchone()[0]>=0
 assert db.execute(metadata_query).fetchone()[0]==metadata
-db.execute(compact,dict(before=999999999))
+db.execute(compact,dict(floor=boundary+2000))
 assert db.execute(metadata_query).fetchone()[0]==metadata
 print('PASS: replay metadata survives maintenance and cannot be decoded as an engine checkpoint')
 db.commit()

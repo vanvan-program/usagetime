@@ -205,6 +205,11 @@ internal object PhoneSync {
                         .put("labelsVersion", completedLabelsVersion)
                         .put("syncedEndDate", completedEndDate)
                         .put("manifestMeta", completedManifestMeta)
+                } else if (scopeMatches && ledger.has("watermarkSeq") && ledger.has("labelsVersion") && ledger.has("syncedEndDate") && ledger.has("manifestMeta")) {
+                    payload.put("watermarkSeq", ledger.optLong("watermarkSeq"))
+                        .put("labelsVersion", ledger.optLong("labelsVersion"))
+                        .put("syncedEndDate", ledger.optString("syncedEndDate"))
+                        .put("manifestMeta", ledger.optString("manifestMeta"))
                 }
                 SyncSupport.writeAtomicBytes(
                     AtomicFile(ledgerFile),
@@ -304,7 +309,12 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result = try {
         PhoneSync.upload(applicationContext, inputData.getBoolean("republish", false))
         if (DesktopDataSettings.enabled(applicationContext)) {
-            runCatching { DesktopSync.pull(applicationContext) }
+            try {
+                DesktopSync.pull(applicationContext)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
         }
         Result.success()
     } catch (error: kotlinx.coroutines.CancellationException) {

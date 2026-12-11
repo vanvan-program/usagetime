@@ -95,8 +95,14 @@ internal class ReportLoader(
             val g=when(s.period){Period.TODAY->Grain.HOUR;Period.ALL->s.grain;Period.CUSTOM->if(w.duration>90*86400000L)Grain.MONTH else Grain.DAY;else->Grain.DAY}
             val pkg=if(s.detail)s.app else null
             val report=build(w,g,pkg)
+            val all=if(pkg!=null)build(w,g,null)else null
             val legacyAvailable=!isDemo&&!s.legacy&&report.apps.isEmpty()&&hasLegacy(w)
-            DisplayData(report,all=if(pkg!=null)build(w,g,null)else null,first=first,last=if(isDemo)clock else last(),recordedDays=report.recordedDays?:build(w,Grain.DAY,null).buckets.count{it.available},legacyAvailable=legacyAvailable)
+            val recordedDays = report.recordedDays ?: if (g == Grain.HOUR) {
+                if ((all ?: report).buckets.any { it.available }) 1 else 0
+            } else {
+                build(w, Grain.DAY, null).buckets.count { it.available }
+            }
+            DisplayData(report,all=all,first=first,last=if(isDemo)clock else last(),recordedDays=recordedDays,legacyAvailable=legacyAvailable)
         }
     }
 }

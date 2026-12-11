@@ -39,15 +39,15 @@ class WidgetRenderer(private val context: Context, private val darkOverride: Boo
     private val track = (if (dark) "#4B435D" else "#DED7EE").toColorInt()
     private val warning = (if (dark) "#F6C66D" else "#805400").toColorInt()
     private fun categoryColor(category: AppCategory): Int = when (category) {
-        AppCategory.STUDY -> if (dark) "#B7A7FF" else "#6650C8"
-        AppCategory.WORK -> if (dark) "#91BFFF" else "#356BB0"
-        AppCategory.SOCIAL -> if (dark) "#FFABD1" else "#AF4D7B"
-        AppCategory.VIDEO -> if (dark) "#F1C478" else "#926315"
-        AppCategory.GAME -> if (dark) "#8CD4B3" else "#287553"
-        AppCategory.BROWSE -> if (dark) "#59D4ED" else "#167F99"
-        AppCategory.LIFE -> if (dark) "#B3D878" else "#658621"
-        AppCategory.TOOLS -> if (dark) "#F0A27E" else "#B55C36"
-        AppCategory.OTHER -> if (dark) "#B5AEC1" else "#766D87"
+        AppCategory.STUDY -> if (dark) "#77B3F5" else "#2F7FD8"
+        AppCategory.WORK -> if (dark) "#63C9C2" else "#178C8C"
+        AppCategory.SOCIAL -> if (dark) "#F38DC0" else "#D6589A"
+        AppCategory.VIDEO -> if (dark) "#F1C460" else "#E0A21B"
+        AppCategory.GAME -> if (dark) "#B4CC69" else "#7E9C2A"
+        AppCategory.BROWSE -> if (dark) "#86CDE7" else "#4AA3C9"
+        AppCategory.LIFE -> if (dark) "#C6B68D" else "#8C7A55"
+        AppCategory.TOOLS -> if (dark) "#A4B2C0" else "#6E7A8A"
+        AppCategory.OTHER -> if (dark) "#C5BED4" else "#B3AEC2"
     }.toColorInt()
 
     fun render(
@@ -102,7 +102,7 @@ class WidgetRenderer(private val context: Context, private val darkOverride: Boo
                 snapshot.categories.take(rowCount).forEach { category ->
                     views.addView(R.id.widget_rows, row(
                         category.category.label, compactWidgetDuration(category.millis),
-                        widgetShare(category.millis, snapshot.today.total), categoryColor(category.category), null
+                        widgetShare(category.millis, snapshot.today.total), categoryColor(category.category), WidgetStyle.CATEGORIES, null
                     ))
                 }
                 val remainder = snapshot.categories.drop(rowCount)
@@ -167,7 +167,7 @@ class WidgetRenderer(private val context: Context, private val darkOverride: Boo
             val name = label(app.app) ?: app.app.substringAfterLast('.')
             val share = widgetShare(app.millis, snapshot.today.total)
             val value = compactWidgetDuration(app.millis) + if (shares) " · $share%" else ""
-            views.addView(R.id.widget_rows, row("${index + 1}  $name", value, share, accent, app.app))
+            views.addView(R.id.widget_rows, row("${index + 1}  $name", value, share, accent, WidgetStyle.APPS, app.app))
         }
         val empty = snapshot.today.apps.isEmpty()
         views.setViewVisibility(R.id.widget_comparison, if (empty) View.GONE else View.VISIBLE)
@@ -176,7 +176,7 @@ class WidgetRenderer(private val context: Context, private val darkOverride: Boo
         views.setTextViewText(R.id.widget_empty, if (snapshot.available) "已记录，暂无应用用时" else snapshot.comparison)
     }
 
-    private fun row(name: String, value: String, share: Int, color: Int, app: String?): RemoteViews =
+    private fun row(name: String, value: String, share: Int, color: Int, target: WidgetStyle, app: String?): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_stat_row).apply {
             setTextViewText(R.id.widget_row_name, name)
             setTextViewText(R.id.widget_row_value, value)
@@ -184,7 +184,7 @@ class WidgetRenderer(private val context: Context, private val darkOverride: Boo
             setTextColor(R.id.widget_row_value, muted)
             setImageViewBitmap(R.id.widget_row_bar, shareBar(share, color))
             setContentDescription(R.id.widget_row_root, "$name，$value，占比$share%")
-            setOnClickPendingIntent(R.id.widget_row_root, openIntent(WidgetStyle.APPS, app))
+            setOnClickPendingIntent(R.id.widget_row_root, openIntent(target, app))
         }
 
     private fun openIntent(style: WidgetStyle, app: String? = null): PendingIntent {

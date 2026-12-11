@@ -249,7 +249,7 @@ internal object AppUpdateChecker {
 
         val apkAsset = selectApkAsset(root, trustDigest)
         val title = optNonNullString(root, "name")?.trim()?.takeIf { it.isNotEmpty() } ?: tagName
-        val notes = optNonNullString(root, "body").orEmpty()
+        val notes = if (trustDigest) optNonNullString(root, "body").orEmpty() else ""
         val publishedAt = optNonNullString(root, "published_at")?.trim()?.takeIf { it.isNotEmpty() }
 
         return UpdateCheckResult.UpdateAvailable(
@@ -327,10 +327,17 @@ internal object AppUpdateChecker {
         if (uri.userInfo != null) return false
         if (uri.port != -1 && uri.port != 443) return false
         val host = uri.host?.lowercase() ?: return false
-        return host == "github.com" ||
-            host.endsWith(".github.com") ||
-            host == "githubusercontent.com" ||
-            host.endsWith(".githubusercontent.com")
+        val path = uri.rawPath.orEmpty()
+        val repoPrefix = "/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME"
+        return when {
+            host == "github.com" || host == "www.github.com" ->
+                path.equals(repoPrefix, ignoreCase = true) ||
+                    path.startsWith("$repoPrefix/", ignoreCase = true)
+            host == "raw.githubusercontent.com" ->
+                path.startsWith("$repoPrefix/", ignoreCase = true)
+            host == "githubusercontent.com" || host.endsWith(".githubusercontent.com") -> true
+            else -> false
+        }
     }
 
     internal fun formatApkSize(bytes: Long?): String? {

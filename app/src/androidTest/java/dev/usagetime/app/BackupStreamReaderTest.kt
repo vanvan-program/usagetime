@@ -139,6 +139,18 @@ class BackupStreamReaderTest {
         }
     }
 
+    @Test fun decodedByteAndRowLimitsApplyToPlainAndCompressedBackups() = runBlocking {
+        val text = """{"format":"usagetime-backup","version":3,"apps":[{},{}]}"""
+        for (input in listOf(text.toByteArray(), gzip(text))) {
+            val length = text.toByteArray().size.toLong()
+            BackupStreamReader.read(input.inputStream(), RecordingSink(), length, 2)
+            assertTrue(runCatching { BackupStreamReader.read(input.inputStream(), RecordingSink(), length - 1, 2) }
+                .exceptionOrNull()?.message.orEmpty().contains("大小上限"))
+            assertTrue(runCatching { BackupStreamReader.read(input.inputStream(), RecordingSink(), length, 1) }
+                .exceptionOrNull()?.message.orEmpty().contains("记录超过上限"))
+        }
+    }
+
     @Test fun thousandthRecordRunsCancellationAndCheckpointBeforeRow() = runBlocking {
         val rows = (1..1000).joinToString(",") { "{}" }
         val sink = parse("""{"format":"usagetime-backup","version":1,"usage_intervals":[$rows]}""")

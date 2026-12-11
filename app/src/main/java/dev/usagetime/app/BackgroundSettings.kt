@@ -55,6 +55,10 @@ internal fun BackgroundSettingsRows(onError: () -> Unit) {
                 "com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")
             "huawei", "honor" -> Intent().setClassName(
                 "com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")
+            "oppo", "oneplus", "realme" -> Intent().setClassName(
+                "com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")
+            "samsung" -> Intent().setClassName(
+                "com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")
             else -> null
         }
         open(*listOfNotNull(vendorPage, details).toTypedArray())

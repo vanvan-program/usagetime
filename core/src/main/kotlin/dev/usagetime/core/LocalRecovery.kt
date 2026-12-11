@@ -67,14 +67,15 @@ class LocalRecovery(
         }}
         require(count==snapshot.bytes&&hash(digest)==snapshot.sha256&&first.toByteArray().contentEquals(HEADER)){"安全副本校验失败"}
     }
-    fun create(check:()->Unit={}):Snapshot{
+    fun create(check:()->Unit={}):Snapshot = createFrom(database, check)
+    fun createFrom(sourceDatabase:File, check:()->Unit={}):Snapshot{
         if(!directory.exists())require(directory.mkdirs()){ "无法创建安全副本目录" }
-        require(directory.isDirectory);syncDirectory(directory.parentFile!!);header(database)
-        val size=database.length();space(1048576)
+        require(directory.isDirectory);syncDirectory(directory.parentFile!!);header(sourceDatabase)
+        val size=sourceDatabase.length();space(1048576)
         val temp=File(directory,"snapshot.pending");val digest=MessageDigest.getInstance("SHA-256")
         try{
             FileOutputStream(temp).use{raw->GZIPOutputStream(raw,65536).use{zip->
-                FileInputStream(database).use{input->val buffer=ByteArray(65536);var sinceCheck=0
+                FileInputStream(sourceDatabase).use{input->val buffer=ByteArray(65536);var sinceCheck=0
                     while(true){check();val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n);zip.write(buffer,0,n);sinceCheck+=n
                         if(sinceCheck>=1048576){space();sinceCheck=0}
                     }
@@ -107,6 +108,7 @@ class LocalRecovery(
     /** If interrupted between file moves, always restore the pre-operation database before Room opens. */
     fun recoverInterrupted(){
         File(directory,"snapshot.pending").delete()
+        File(database.parentFile,"${database.name}.snapshot-staging").delete()
         if(!marker.exists()){File(marker.path+".pending").delete();discardStaging(candidate);discardStaging(File(database.parentFile,"${database.name}.undo-copy"));return}
         val entry=marker.readText().split('\n')
         require(entry.size in 1..2&&entry[0] in setOf("restore","undo")&&(entry.size==1||entry[1].matches(Regex("[a-f0-9-]{36}")))){ "恢复日志无效，已停止创建空库" }

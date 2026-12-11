@@ -170,8 +170,9 @@ internal fun StatisticsScreen(
     LaunchedEffect(s.page, s.detail, s.app) {
         listState.scrollToItem(0)
     }
+    val appQuery = if (s.destination == Destination.Apps && !s.detail) model.appQuery else ""
     val apps = if (s.destination == Destination.Apps && !s.detail) {
-        rememberMatchingApps(model, r?.apps.orEmpty(), s.query, s.nameSort)
+        rememberMatchingApps(model, r?.apps.orEmpty(), appQuery, s.nameSort)
     } else r?.apps.orEmpty()
     val reversedBuckets = remember(r?.buckets, s.detail) { if (s.detail) r?.buckets.orEmpty().asReversed() else emptyList() }
 
@@ -211,9 +212,9 @@ internal fun StatisticsScreen(
                 if (apps.isEmpty()) {
                     item(key = "empty-apps") {
                         HindsightCard {
-                            Text(if (s.query.isEmpty()) "本期暂无应用记录" else "没有找到“${s.query}”",
+                            Text(if (appQuery.isEmpty()) "本期暂无应用记录" else "没有找到“$appQuery”",
                                 color = hindsightColors().textMuted)
-                            if (s.query.isNotEmpty()) TextButton(onClick = { model.change { it.copy(query = "") } }) {
+                            if (appQuery.isNotEmpty()) TextButton(onClick = { model.updateAppQuery("") }) {
                                 Text("清除搜索")
                             }
                         }
@@ -602,11 +603,11 @@ private fun SearchAndSort(model: UsageModel, report: UsageReport) {
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${report.apps.size} 个应用 · 共 ${durationText(report.total)}", Modifier.weight(1f),
+            Text("${report.apps.size} 个应用 · 共 ${durationText(report.total)} · 长按改分类", Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall, color = hindsightColors().textMuted)
             UnderlineTabs(listOf("按时长", "按名称"), if (s.nameSort) 1 else 0,
                 { index -> model.change { it.copy(nameSort = index == 1) } })
         }
-        HindsightSearchField(s.query, { query -> model.change { it.copy(query = query) } }, "搜索应用名称…")
+        HindsightSearchField(model.appQuery, model::updateAppQuery, "搜索应用名称…")
     }
 }

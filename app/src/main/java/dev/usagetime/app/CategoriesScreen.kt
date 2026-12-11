@@ -72,6 +72,8 @@ internal fun CategoriesScreen(model: UsageModel, onPickPeriod: () -> Unit) {
                     Box(Modifier.animateItem()) { ReportAppRow(model, report, app, index + 1) }
                 }
             }
+        } else if (model.loadError == null) {
+            item(key = "loading") { ReportLoadingSkeleton() }
         }
     }
 }

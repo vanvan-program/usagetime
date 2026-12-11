@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,8 +77,8 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var index by remember { mutableStateOf(DesktopIndex()) }
-    var deviceId by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(LocalDate.now().toString()) }
+    var deviceId by rememberSaveable { mutableStateOf("") }
+    var date by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var day by remember { mutableStateOf<DesktopDay?>(null) }
     var pulling by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
@@ -286,7 +287,7 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
                     Text(
                         when {
                             day == null -> "这一天还没有同步到手机，下面的信息不代表零用时。"
-                            day!!.recordedMillis == 0L -> "Hindsight 在这一天没有累计到应用用时。"
+                            day!!.recordedMillis == 0L -> "用时记桌面版在这一天没有累计到应用用时。"
                             else -> "记录区间 " + clock(day!!.firstMillis, day!!.zone) + " – " +
                                 clock(day!!.lastMillis, day!!.zone) + " · " + day!!.apps.size + " 个应用"
                         },
@@ -295,7 +296,7 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "只统计 Hindsight 实际记录的桌面应用；未运行、被排除或未记录的时间不会显示为零。电脑与手机的时间不重叠求和。",
+                        "只统计用时记桌面版实际记录的桌面应用；未运行、被排除或未记录的时间不会显示为零。电脑与手机的时间不重叠求和。",
                         style = MaterialTheme.typography.labelSmall,
                         color = hindsightColors().textFaint
                     )
@@ -305,7 +306,7 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
                 HindsightCard {
                     HindsightCardTitle("最近七天", "柱高按当天电脑用时")
                     Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         week.forEach { (value, hash) ->
                             val amount = if (hash == null) null else weekTotals[value]?.takeIf { it >= 0 } ?: 0L
                             Column(
@@ -313,7 +314,7 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    amount?.let { durationText(it) } ?: "—",
+                                    amount?.let { compactDesktopDuration(it) } ?: "—",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (value == date) hindsightColors().accent else hindsightColors().textMuted,
                                     maxLines = 1
@@ -360,7 +361,7 @@ internal fun DesktopUsageScreen(modifier: Modifier = Modifier) {
                 }
                 item {
                     HindsightCard {
-                        HindsightCardTitle("分类分布", "按 Hindsight 的分类规则归类")
+                        HindsightCardTitle("分类分布", "按用时记桌面版的分类规则归类")
                         Spacer(Modifier.height(12.dp))
                         Row(
                             Modifier.fillMaxWidth().height(10.dp).clip(CircleShape)
@@ -536,3 +537,15 @@ private fun timeLabel(millis: Long): String =
 
 private fun percent(value: Long, total: Long): String =
     if (total > 0) "%.1f%%".format(Locale.CHINA, value.toDouble() / total * 100) else "0%"
+
+private fun compactDesktopDuration(millis: Long): String {
+    if (millis <= 0L) return "0分"
+    val minutes = (millis / 60_000L).coerceAtLeast(1L)
+    val hours = minutes / 60L
+    val rem = minutes % 60L
+    return when {
+        hours <= 0L -> "${minutes}分"
+        rem == 0L -> "${hours}时"
+        else -> "${hours}.${(rem * 10L) / 60L}时"
+    }
+}

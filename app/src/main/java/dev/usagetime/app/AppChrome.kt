@@ -1,6 +1,7 @@
 package dev.usagetime.app
 
 import android.animation.ValueAnimator
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.updateTransition
@@ -195,13 +196,14 @@ private val bottomIconHeight = 30.dp
 private val bottomPillWidth = 54.dp
 private val bottomSlotMargin = 3.dp
 
+internal val LocalPageBottomPadding = compositionLocalOf { 16.dp }
+
 @Composable
 internal fun HindsightBottomNavigation(
     labels: List<String>,
     icons: List<ImageVector>,
     selected: Int,
     decorated: Boolean,
-    backdrop: DockBackdrop? = null,
     onNavigate: (Int) -> Unit
 ) {
     val c = hindsightColors()

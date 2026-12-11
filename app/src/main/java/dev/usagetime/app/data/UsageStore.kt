@@ -112,6 +112,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
     private val dual get()=database.dual()
     private val dualHistory get()=database.history()
     private val mutex=Mutex()
+    private val snapshotMutex=Mutex()
     private data class ReportKey(val window:Window,val zone:String,val grain:Grain,val metric:UsageMetric?,val app:String?,val includeConfirmed:Boolean=true)
     private val reportCache=ReportCache<ReportKey>()
     data class ReportCacheStats(val hits:Long,val misses:Long,val evictions:Long,val invalidations:Long,val entries:Int,val estimatedBytes:Long)
@@ -126,6 +127,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
     /** Drop only reports whose window can include data at or after [from]; untouched history stays cached. */
     private fun invalidateReportsFrom(from:Long){
         reportCache.invalidateWhere{it.window.end>from}
+        if(from<System.currentTimeMillis())todayPreview.clear()
         revision.value=revision.value+1
     }
     private fun continuityHealthy()=preferences.getBoolean("sync-healthy",false)
@@ -241,9 +243,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
             result
         }finally{database=openDatabase(databaseFile.name)}
     }
-    /** SQLite reuses freed pages but may keep them in the main file after history/cache pruning. */
-    private suspend fun snapshotAndReclaimSpace(force: Boolean) {
-        if (snapshotInsideLock(force) == null) return
+    private suspend fun reclaimSpaceInsideLock() {
         val minFree = 8L * 1024 * 1024
         if (databaseFile.length() < minFree) return
         try {
@@ -262,6 +262,53 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
             pragma("PRAGMA wal_checkpoint(TRUNCATE)")
         } catch (e: android.database.sqlite.SQLiteException) {
             preferences.edit { putString("safety-warning", "安全副本已保存，暂未压实数据库：${e.message}") }
+        }
+    }
+    /** SQLite reuses freed pages but may keep them in the main file after history/cache pruning. */
+    private suspend fun snapshotAndReclaimSpace(force: Boolean) {
+        if (snapshotInsideLock(force) == null) return
+        reclaimSpaceInsideLock()
+    }
+    /** Create a consistent SQLite copy via VACUUM INTO under a brief lock, then gzip/verify off-lock. */
+    private suspend fun snapshotAndReclaimOffLock(force: Boolean) = snapshotMutex.withLock {
+        val now = SystemClock.elapsedRealtime()
+        val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val staging = File(databaseFile.parentFile, "${databaseFile.name}.snapshot-staging")
+        var staged = false
+        var fellBackToLocked = false
+        try {
+            val shouldRun = mutex.withLock {
+                if (!force && preferences.getInt("safety-boot", -2) == boot &&
+                    now - preferences.getLong("safety-elapsed", -1) in 0 until 12 * 3_600_000L &&
+                    (hasKnownSnapshot || recovery.list().isNotEmpty().also { if (it) hasKnownSnapshot = true })
+                ) return@withLock false
+                ensureWriteSpace()
+                database.openHelper.readableDatabase.query("PRAGMA quick_check(1)").use { c ->
+                    require(c.moveToFirst() && c.getString(0) == "ok") { "数据库完整性异常，已保留旧安全副本" }
+                }
+                staging.delete()
+                val escapedPath = staging.absolutePath.replace("'", "''")
+                try {
+                    database.openHelper.writableDatabase.execSQL("VACUUM INTO '$escapedPath'")
+                    staged = staging.isFile && staging.length() > 0L
+                    true
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    staging.delete()
+                    fellBackToLocked = true
+                    snapshotAndReclaimSpace(force)
+                    false
+                }
+            }
+            if (!shouldRun || fellBackToLocked || !staged) return@withLock
+            val task = currentCoroutineContext()
+            recovery.createFrom(staging) { task.ensureActive() }
+            hasKnownSnapshot = true
+            preferences.edit {
+                putInt("safety-boot", boot).putLong("safety-elapsed", now).remove("safety-warning")
+            }
+            mutex.withLock { reclaimSpaceInsideLock() }
+        } finally {
+            staging.delete()
         }
     }
 
@@ -305,8 +352,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
                     dual.trimCache(ZoneId.systemDefault().id)
                     dual.trimHourCache(ZoneId.systemDefault().id)
                     dual.trimMonthCache(ZoneId.systemDefault().id)
-                    // Keep civil-midnight replay anchors, including a previously committed retention floor.
-                    database.openHelper.writableDatabase.execSQL("DELETE FROM sync_checkpoints WHERE algorithm=2 AND time<? AND time NOT IN (SELECT MAX(time) FROM sync_checkpoints WHERE algorithm=2 GROUP BY time/86400000) AND time NOT IN (SELECT MIN(time) FROM sync_checkpoints WHERE algorithm=2 GROUP BY time/86400000) AND time NOT IN (SELECT floor FROM retention_state)",arrayOf(s.now-100*86400000L))
+                    dualHistory.state()?.let { dual.deleteCompactedCheckpoints(it.floor) }
                     dual.trimDiagnostics(listOf("STATE_RESET","RETENTION_GAP","BOOT_CHANGED","WALL_CLOCK_BACKWARD","WALL_CLOCK_DISCONTINUITY","PERMISSION_INTERRUPTION","PERMISSION_DENIED","SYNC_DELAY","EMPTY_SYSTEM_QUERY","HISTORY_REBUILT","BACKUP_IMPORTED","SYNC_COMMITTED","RECOVERY_SNAPSHOT"))
                 }
             },
@@ -318,7 +364,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
             warning={e->preferences.edit { putString("safety-warning","安全副本尚未更新：${e.message}") }}
         )
     }
-    suspend fun createSafetyCopy():String=withContext(Dispatchers.IO){mutex.withLock{snapshotAndReclaimSpace(true);"已创建并校验本机安全副本"}}
+    suspend fun createSafetyCopy():String=withContext(Dispatchers.IO){snapshotAndReclaimOffLock(true);"已创建并校验本机安全副本"}
     private fun validateCandidate(file:File){
         // Never let Room turn an empty/unversioned candidate into an apparently healthy new DB.
         android.database.sqlite.SQLiteDatabase.openDatabase(file.absolutePath,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler{throw android.database.sqlite.SQLiteDatabaseCorruptException("恢复候选损坏，原文件保留")}).use{raw->
@@ -371,7 +417,7 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         }
     }
 
-    suspend fun close()=withContext(Dispatchers.IO){mutex.withLock{database.close()}}
+    suspend fun close()=withContext(Dispatchers.IO){mutex.withLock{openedDatabase?.close();openedDatabase=null}}
     var recording:Boolean
         get()=preferences.getBoolean("recording",true)
         set(value){preferences.edit { putBoolean("recording",value) }}
@@ -955,18 +1001,30 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         collectPhaseListener?.invoke("committed")
         if(interrupted)preferences.edit { putBoolean("interrupted",false) }
         val safetyStarted=SystemClock.elapsedRealtime()
-        maintainAndSnapshot(allowSnapshot=!foreground)
+        maintainAndSnapshot(allowSnapshot=false)
         lastCollectionElapsed = SystemClock.elapsedRealtime()
         if(dev.usagetime.app.BuildConfig.DEBUG)android.util.Log.i("UsageTimeSync","complete foreground=$foreground total_ms=${SystemClock.elapsedRealtime()-requestedAt} wait_ms=${acquiredAt-requestedAt} query_ms=$queryMs replay_ms=${timings.replayMs} summary_ms=${timings.summaryMs} safety_ms=${SystemClock.elapsedRealtime()-safetyStarted} replay_span_ms=${timings.replaySpan}")
         COLLECTION_SAVED
+    }.also { result ->
+        if (!foreground && result == COLLECTION_SAVED) {
+            try {
+                snapshotAndReclaimOffLock(force = false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                preferences.edit { putString("safety-warning", "安全副本尚未更新：${e.message}") }
+            }
+        }
     }}
     private class SyncTimings{var replayMs=0L;var summaryMs=0L;var replaySpan=0L;var replayStart=0L}
     /** Replay saved evidence, invalidate report caches and seal completed days in the caller's transaction. */
     private suspend fun recomputeInsideTransaction(now:Long,elapsed:Long,boot:String,zone:ZoneId,requestedStart:Long,cutCandidate:Long,homes:Set<String>,timings:SyncTimings,clockUncertainty:Long=0):Long?{
         val previousEnd=dual.latestTime()
         require(previousEnd==null||now>=previousEnd){"重放终点不能早于已处理边界"}
-        val anchor=dual.checkpoint(requestedStart)
-        val start=anchor?.time?:requestedStart
+        val floor = dualHistory.state()?.floor ?: 0L
+        val replayStart = maxOf(requestedStart, floor)
+        val anchor = dual.checkpoint(replayStart)?.takeIf { it.time >= floor }
+        val start=anchor?.time?:replayStart
         timings.replayStart=start;timings.replaySpan=now-start
         val replayStarted=SystemClock.elapsedRealtime()
         val initial=anchor?.let{DualCodec.decode(it.state)}?:EngineState()
@@ -1007,12 +1065,14 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         val summariesStarted=SystemClock.elapsedRealtime()
         // A changed replay domain invalidates both caches and every durable day it can touch.
         val dayStart=Dates.midnight(Dates.date(start,zone),zone)
-        HistoryRetention.invalidate(database,dayStart)
+        HistoryRetention.invalidate(database,maxOf(dayStart,floor))
         dual.deleteHoursFrom(start);dual.deleteMonthsFrom(start);dual.deleteDaysFrom(start)
         // Report readers refill missing buckets on demand. Completed days still need durable
         // summaries in the same transaction as replay, so they can outlive the raw detail.
         val completeThrough=Dates.midnight(Dates.date(now,zone),zone)
-        for(daySlot in Reports.slots(Window(dayStart,completeThrough),zone,Grain.DAY)){
+        // Detail before the retention floor is gone. Only seal complete civil days.
+        val firstFullDay = if (dayStart < floor) Dates.midnight(Dates.date(floor,zone).plusDays(1),zone) else dayStart
+        for(daySlot in Reports.slots(Window(minOf(firstFullDay,completeThrough),completeThrough),zone,Grain.DAY)){
             for(metric in UsageMetric.entries){
                 currentCoroutineContext().ensureActive()
                 val cells=calculateDay(daySlot,metric)
@@ -1090,7 +1150,9 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         ensureWriteSpace();clearReportCache();snapshotInsideLock(true)
         var rebuilt=false
         val message=database.withTransaction{
-        val floor=dualHistory.state()?.floor
+        val retention = dualHistory.state()
+        val floor = retention?.floor
+        val zone = retention?.let { ZoneId.of(it.zone) } ?: ZoneId.systemDefault()
         val first=floor?:dual.firstEvent()?:return@withTransaction "尚无已保存原始事件"
         val last=dual.latest()?:return@withTransaction "尚无同步检查点"
         val seed=if(floor!=null)dual.checkpoint(floor)?.takeIf{it.time==floor}?.let{DualCodec.decode(it.state)}?:error("缺少压缩边界检查点")else EngineState()
@@ -1101,7 +1163,8 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
         dual.checkpoint(SyncCheckpoint(first,DualCodec.encode(seed),first,-1,last.boot,last.zone))
         while(at<end){
             currentCoroutineContext().ensureActive();ensureWriteSpace()
-            val next=minOf(end,at+step);val events=dual.events(at,next).map{it.event()}
+            val midnight = Dates.midnight(Dates.date(at,zone).plusDays(1),zone)
+            val next=minOf(end,at+step,midnight);val events=dual.events(at,next).map{it.event()}
             val result=DualUsageEngine.parse(events,Window(at,next),state,homes)
             dual.slices(result.slices.map{DualCodec.stored(it)});applyClosures(result.closures)
             state=result.checkpoint

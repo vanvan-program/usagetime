@@ -1,6 +1,7 @@
 package dev.usagetime.app
 
 import android.database.sqlite.SQLiteDatabase
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.usagetime.app.data.*
@@ -17,6 +18,53 @@ import java.util.UUID
 /** Synthetic event source is restricted to random safety-test databases by UsageStore. */
 @RunWith(AndroidJUnit4::class)
 class IncrementalSyncTest {
+ @Test fun rebuildFromAnOffHourEventRetainsLocalMidnight()=runBlocking{fixture{store,name->
+  val zone=java.time.ZoneId.systemDefault()
+  val midnight=Dates.midnight(java.time.LocalDate.now(zone).minusDays(1),zone)
+  val base=midnight-3_700_000
+  val end=midnight+1_000
+  store.useSyntheticSourceForTests({a,b,_->events(base).asSequence().filter{it.time in a until b}},
+      {ClockSample(end,100_000,"test")})
+  store.collect(foreground=true)
+  store.rebuildHistory()
+  SQLiteDatabase.openDatabase(context.getDatabasePath(name).path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+   db.rawQuery("SELECT COUNT(*) FROM sync_checkpoints WHERE algorithm=2 AND time=?",arrayOf(midnight.toString())).use{
+    assertTrue(it.moveToFirst());assertEquals(1,it.getInt(0))
+   }
+  }
+ }}
+
+ @Test fun westwardReplayAtRetentionFloorPreservesArchivedDayAndSkipsPartialDay()=runBlocking{fixture{store,name->
+  val utc=java.time.ZoneId.of("UTC")
+  val west=java.time.ZoneId.of("America/New_York")
+  val floor=Dates.midnight(java.time.LocalDate.of(2026,1,10),utc)
+  val day=86_400_000L
+  val end=floor+2*day
+  val old=Window(floor-day,floor)
+  val db=androidx.room.Room.databaseBuilder(context,UsageDatabase::class.java,name).build()
+  try {
+   db.withTransaction {
+    for(metric in UsageMetric.entries) HistoryRetention.save(db,HistoryRetention.rows(DailyMetrics.cells(emptyList(),metric,old),metric,utc))
+    db.history().state(RetentionState(floor=floor,zone=utc.id))
+    db.dual().checkpoint(SyncCheckpoint(floor,DualCodec.encode(EngineState()),floor,100,"test",utc.id))
+    val boundary=QueryBoundary(floor,end,1000,"test",west.id)
+    db.dual().checkpoint(SyncCheckpoint(-1,DualCodec.encodeProgress(ReplayProgress(true,floor,boundary)),0,-1,"","",0))
+    db.dual().events(events(floor+1000))
+   }
+   store.useSyntheticSourceForTests({_,_,_->emptySequence()},{ClockSample(end,1000,"test")})
+   store.retryPendingForTests()
+   assertTrue(progress(name).isNull("dirtyFrom"))
+   val partialStart=Dates.midnight(Dates.date(floor,west),west)
+   val fullStart=Dates.midnight(Dates.date(floor,west).plusDays(1),west)
+   for(metric in UsageMetric.entries){
+    val saved=db.history().seal(utc.id,old.start,metric.name)!!
+    HistoryRetention.validate(db.history().rows(utc.id,old.start,metric.name),saved)
+    assertNull(db.history().seal(west.id,partialStart,metric.name))
+    assertNotNull(db.history().seal(west.id,fullStart,metric.name))
+   }
+  } finally { db.close() }
+ }}
+
  @Test fun detectedForwardClockJumpQuarantinesTheWholeUncertainRange()=runBlocking{fixture{store,_->
   val base=System.currentTimeMillis()-600000;var wall=base+100;var elapsed=1000L
   val raw=events(base).toMutableList()

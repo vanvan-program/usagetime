@@ -10,7 +10,11 @@ import dev.usagetime.app.sync.UpdateMirror
 import dev.usagetime.app.sync.UpdateMirrors
 import dev.usagetime.app.sync.UpdateSourceMode
 import dev.usagetime.app.sync.trustedHostInterceptor
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -68,12 +72,36 @@ class UpdateDownloadsTest {
         assertNull(UpdateFormatting.speed(null))
     }
 
+    @Test fun cancelledDownloadReleasesBlockedReadAndKeepsExistingFile() = runBlocking {
+        val connected = CompletableDeferred<Unit>()
+        val releaseBody = java.util.concurrent.CountDownLatch(1)
+        val server = OneShotServer("200 OK", fakeApk(128)) {
+            connected.complete(Unit)
+            releaseBody.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        val directory = tempDirectory()
+        try {
+            val target = File(directory, "old.apk").apply { writeText("saved") }
+            val job = launch {
+                ApkDownloader.downloadTo(target, listOf(UpdateMirrors.OFFICIAL to server.url("/update.apk")),
+                    128, OkHttpClient(), onState = {})
+            }
+            withTimeout(5_000) { connected.await(); job.cancelAndJoin() }
+            assertEquals("saved", target.readText())
+            assertEquals(listOf(target.name), directory.list()!!.toList())
+        } finally {
+            releaseBody.countDown()
+            server.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun downloadStreamsBytesAndReportsProgressUntilReady() {
         val payload = fakeApk(64 * 1024)
         val server = OneShotServer("200 OK", payload)
         val directory = tempDirectory()
         try {
-            val file = File(directory, "usagetime-test.apk")
+            val file = File(directory, "usagetime-test.apk").apply { writeText("previous download") }
             val states = Collections.synchronizedList(mutableListOf<UpdateDownloadState>())
             val result = runBlocking {
                 ApkDownloader.downloadTo(
@@ -265,7 +293,8 @@ class UpdateDownloadsTest {
     private class OneShotServer(
         private val statusLine: String,
         private val body: ByteArray,
-        private val extraHeaders: List<String> = emptyList()
+        private val extraHeaders: List<String> = emptyList(),
+        private val beforeBody: () -> Unit = {}
     ) {
         private val server = ServerSocket(0)
         val port: Int = server.localPort
@@ -284,6 +313,8 @@ class UpdateDownloadsTest {
                         "Connection: close\r\n\r\n"
                     socket.getOutputStream().apply {
                         write(header.toByteArray(Charsets.ISO_8859_1))
+                        flush()
+                        beforeBody()
                         write(body)
                         flush()
                     }

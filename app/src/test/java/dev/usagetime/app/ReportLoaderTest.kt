@@ -86,8 +86,8 @@ class ReportLoaderTest {
             listOf(Bucket(q.window.start,q.window.end,"fixture",17,true,true),Bucket(q.window.start,q.window.end,"missing",0,false,false)),
             listOf(AppTotal(q.app?:"overall",17)),0,false)}
         val result=source.loader.load(selection().copy(period=Period.TODAY,detail=true,app="chosen"),now,zone)
-        assertEquals(listOf("chosen",null,null),source.queries.map{it.app})
-        assertEquals(listOf(Grain.HOUR,Grain.HOUR,Grain.DAY),source.queries.map{it.grain})
+        assertEquals(listOf("chosen",null),source.queries.map{it.app})
+        assertEquals(listOf(Grain.HOUR,Grain.HOUR),source.queries.map{it.grain})
         assertEquals("chosen",result.report!!.apps.single().app);assertEquals("overall",result.all!!.apps.single().app)
         assertEquals(1,result.recordedDays)
     }

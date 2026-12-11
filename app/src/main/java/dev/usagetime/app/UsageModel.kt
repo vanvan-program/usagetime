@@ -36,6 +36,8 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         anchor=initialDate,compareA=initialDate,compareB=initialDate.minusWeeks(1),
         metric=UsageMetric.entries.firstOrNull{it.name==prefs.getString("widget-metric","")}?:UsageMetric.PRIMARY,
         legacy=prefs.getBoolean("widget-legacy",false)));private set
+    var appQuery by mutableStateOf("");private set
+    fun updateAppQuery(value:String){appQuery=value}
     var display by mutableStateOf(DisplayData());private set
     internal val overviewCache=android.util.LruCache<OverviewRequest,OverviewInsights>(4)
     var demo by mutableStateOf(false);private set
@@ -137,6 +139,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
                 metric = current.metric, legacy = current.legacy,
                 query = if (target == Destination.Apps) parent?.query.orEmpty() else "")
         }
+        if (target != Destination.Apps) appQuery = ""
         detailParent = null
     }
 
@@ -168,11 +171,19 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         if (demo) {
             demoCategories = if (category == null) demoCategories - pkg else demoCategories + (pkg to category)
         } else {
-            try {
-                categories = categoryPreferences.save(pkg, category)
-                UsageWidgetProvider.requestUpdate(getApplication())
-            } catch (error: Exception) {
-                message = error.message ?: "无法保存分类设置"
+            val previous = categories
+            categories = if (category == null) previous - pkg else previous + (pkg to category)
+            viewModelScope.launch {
+                try {
+                    val saved = withContext(Dispatchers.IO) { categoryPreferences.save(pkg, category) }
+                    categories = saved
+                    UsageWidgetProvider.requestUpdate(getApplication())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    categories = previous
+                    message = error.message ?: "无法保存分类设置"
+                }
             }
         }
     }
@@ -201,7 +212,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
     }
     fun enableRecording(value:Boolean){recording=value;store.recording=value;if(value)refresh()}
     fun label(pkg:String):String{labelTick;return demoNames[pkg]?:store.cachedLabel(pkg)?:pkg.substringAfterLast('.')}
-    fun releaseIconCache() { iconCache.evictAll(); missingIcons.evictAll() }
+    fun releaseIconCache() { iconCache.evictAll(); missingIcons.evictAll(); overviewCache.evictAll() }
     fun cachedIcon(pkg:String)=iconCache[pkg]?.bitmap
     fun isIconKnownMissing(pkg:String)=missingIcons[pkg]==true
     suspend fun loadIcon(pkg:String)=withContext(Dispatchers.IO){
@@ -339,9 +350,11 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         })
         return snapshot
     }
+    private var labelJob:Job?=null
     private fun warmLabels(packages: () -> Set<String>){
         // Dispatch out of the draw callback so loading names never delays the report draw.
-        viewModelScope.launch(Dispatchers.Main){
+        labelJob?.cancel()
+        labelJob = viewModelScope.launch(Dispatchers.Main){
             val apps=packages()
             if(apps.isEmpty())return@launch
             resolveLabels(apps)

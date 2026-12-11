@@ -26,6 +26,9 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.usagetime.app.sync.UpdateController
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,19 +45,12 @@ import androidx.core.net.toUri
 import dev.usagetime.app.sync.ApkDownloader
 import dev.usagetime.app.sync.AppUpdateChecker
 import dev.usagetime.app.sync.AppUpdateInfo
-import dev.usagetime.app.sync.DownloadProgress
 import dev.usagetime.app.sync.InstallResult
-import dev.usagetime.app.sync.UpdateCheckResult
-import dev.usagetime.app.sync.UpdateDownloadException
 import dev.usagetime.app.sync.UpdateDownloadState
 import dev.usagetime.app.sync.UpdateFormatting
 import dev.usagetime.app.sync.UpdateInstaller
 import dev.usagetime.app.sync.UpdatePreferences
-import dev.usagetime.app.sync.UpdateService
 import dev.usagetime.app.sync.UpdateSourceMode
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal fun openExternalUrl(
@@ -85,78 +81,36 @@ internal fun AboutUpdateCard(
     val c = hindsightColors()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val session by UpdateController.state.collectAsStateWithLifecycle()
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var showSourceDialog by rememberSaveable { mutableStateOf(false) }
     var showVersionNotes by rememberSaveable { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
-    val checkPrompt = "手动查询最新正式版本"
-    var statusText by remember { mutableStateOf(checkPrompt) }
-    var availableRelease by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    val checking = session.checking
+    val statusText = session.status
+    val availableRelease = session.release
     var dialogRelease by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var sourceMode by remember { mutableStateOf(UpdatePreferences.sourceMode(context)) }
-    var downloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    val downloadState = session.download
+    LaunchedEffect(session.showRelease) {
+        if (session.showRelease) {
+            dialogRelease = availableRelease
+            UpdateController.dismissPrompt()
+        }
+    }
     val downloading = downloadState is UpdateDownloadState.Running || downloadState == UpdateDownloadState.Verifying
 
     fun changeSourceMode(mode: UpdateSourceMode) {
         if (mode != sourceMode) {
             sourceMode = mode
             UpdatePreferences.setSourceMode(context, mode)
-            statusText = checkPrompt
         }
         showSourceDialog = false
     }
 
-    fun clearDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
-        downloadState = UpdateDownloadState.Idle
-    }
-
-    fun triggerCheck() {
-        if (checking || downloading) return
-        clearDownload()
-        availableRelease = null
-        checking = true
-        val mode = sourceMode
-        scope.launch {
-            var sourceLabel = mode.label
-            try {
-                val result = UpdateService.checkLatest(BuildConfig.VERSION_NAME, mode, onSource = { source ->
-                    sourceLabel = source.label
-                    statusText = "正在通过 ${source.label} 检查…"
-                })
-                val summary = when (result) {
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        availableRelease = result.release
-                        dialogRelease = result.release
-                        "发现新版本 ${result.release.tagName}"
-                    }
-                    is UpdateCheckResult.UpToDate -> {
-                        if (AppUpdateChecker.isNewerVersion(BuildConfig.VERSION_NAME, result.latestVersion)) {
-                            "最新发布 v${result.latestVersion}，低于当前版本"
-                        } else {
-                            "已是最新版本 v${result.latestVersion}"
-                        }
-                    }
-                    UpdateCheckResult.NoReleaseYet -> "仓库暂未发布正式版本"
-                }
-                statusText = "$summary · $sourceLabel"
-                if (result !is UpdateCheckResult.UpdateAvailable) onMessage(summary)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val message = "$sourceLabel · ${AppUpdateChecker.friendlyErrorMessage(error)}"
-                statusText = message
-                onMessage(message)
-            } finally {
-                checking = false
-            }
-        }
-    }
+    fun clearDownload() = UpdateController.clearDownload()
+    fun triggerCheck() = UpdateController.check(sourceMode)
 
     fun startDownload(release: AppUpdateInfo) {
-        if (downloadJob?.isActive == true) return
         if (release.apkUrl == null) {
             onMessage("该版本没有可下载的 APK，请前往 Releases 页面查看")
             return
@@ -166,49 +120,37 @@ internal fun AboutUpdateCard(
             onMessage("未能从 GitHub 官方取得校验值，已打开发布页")
             return
         }
-        downloadState = UpdateDownloadState.Running(
-            progress = DownloadProgress(0L, release.apkSizeBytes),
-            sourceLabel = "准备中",
-            attempt = 1,
-            attemptCount = 1
-        )
-        downloadJob = scope.launch {
-            try {
-                ApkDownloader.download(context.applicationContext, release, sourceMode) { state ->
-                    if (isActive) downloadState = state
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (downloadState !is UpdateDownloadState.Failed) {
-                    val message = (error as? UpdateDownloadException)?.message
-                        ?: ApkDownloader.friendlyError(error)
-                    downloadState = UpdateDownloadState.Failed(message)
-                }
-                val failed = downloadState as? UpdateDownloadState.Failed
-                onMessage(failed?.message ?: "下载失败，请稍后重试")
-            }
-        }
+        UpdateController.start(context, release, sourceMode)
     }
+
+    var installing by remember { mutableStateOf(false) }
 
     fun installDownloaded() {
         val ready = downloadState as? UpdateDownloadState.Ready ?: return
-        when (val result = UpdateInstaller.install(context, ready.file)) {
-            InstallResult.NeedsPermission -> {
-                onMessage("请允许用时记安装应用，然后返回重试")
-                try {
-                    context.startActivity(UpdateInstaller.unknownSourcesSettingsIntent(context))
-                } catch (_: Exception) {
-                    onMessage("无法打开安装权限设置，请在系统设置中允许用时记安装应用")
+        if (installing) return
+        installing = true
+        scope.launch {
+            try {
+                when (val result = UpdateInstaller.installAsync(context, ready.file)) {
+                    InstallResult.NeedsPermission -> {
+                        onMessage("请允许用时记安装应用，然后返回重试")
+                        try {
+                            context.startActivity(UpdateInstaller.unknownSourcesSettingsIntent(context))
+                        } catch (_: Exception) {
+                            onMessage("无法打开安装权限设置，请在系统设置中允许用时记安装应用")
+                        }
+                    }
+                    InstallResult.Started -> Unit
+                    is InstallResult.Rejected -> {
+                        onMessage(result.message)
+                        ready.file.delete()
+                        clearDownload()
+                    }
+                    is InstallResult.Failed -> onMessage(result.message)
                 }
+            } finally {
+                installing = false
             }
-            InstallResult.Started -> Unit
-            is InstallResult.Rejected -> {
-                onMessage(result.message)
-                ready.file.delete()
-                downloadState = UpdateDownloadState.Idle
-            }
-            is InstallResult.Failed -> onMessage(result.message)
         }
     }
 
@@ -292,6 +234,7 @@ internal fun AboutUpdateCard(
     if (showAboutDialog) {
         AboutDetailsDialog(
             checking = checking,
+            downloading = downloading,
             statusText = statusText,
             onDismiss = { showAboutDialog = false },
             onCheckUpdate = {
@@ -471,6 +414,7 @@ private fun downloadStateText(state: UpdateDownloadState): String = when (state)
 @Composable
 private fun AboutDetailsDialog(
     checking: Boolean,
+    downloading: Boolean,
     statusText: String,
     onDismiss: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -519,7 +463,7 @@ private fun AboutDetailsDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !checking, onClick = onCheckUpdate) {
+            TextButton(enabled = !checking && !downloading, onClick = onCheckUpdate) {
                 Text(if (checking) "检查中…" else "检查更新")
             }
         },
@@ -681,9 +625,6 @@ private fun UpdateDownloadBlock(
         }
         is UpdateDownloadState.Failed -> {
             Text(state.message, style = MaterialTheme.typography.bodySmall, color = c.danger)
-            TextButton(onClick = onRetry, contentPadding = PaddingValues(0.dp)) {
-                Text("重试下载", color = c.accent, fontWeight = FontWeight.SemiBold)
-            }
         }
     }
 }

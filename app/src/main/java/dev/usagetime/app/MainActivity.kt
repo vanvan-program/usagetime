@@ -176,6 +176,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
     LaunchedEffect(widgetNavigation) {
         widgetNavigation?.let { destination ->
             if (model.demo) model.useDemo(false)
+            model.updateAppQuery("")
             model.change {
                 it.copy(
                     page = destination.page,
@@ -260,7 +261,15 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
         ReportDrawnWhen {
             model.display.report != null || model.loadError != null || !model.selection.isReportPage
         }
-        val openUsageAccess = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+        val openUsageAccess: () -> Unit = {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                )
+            } catch (_: Exception) {
+                runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            }
+        }
         val showDiagnostics: () -> Unit = {
             scope.launch {
                 try {
@@ -442,7 +451,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
 
 /** Only the current page is composed, so a rapid tab change cannot leave a stale page interactive. */
 @Composable
-internal fun PageEntrance(page: Int, detail: Boolean, backdrop: DockBackdrop? = null, content: @Composable () -> Unit) {
+internal fun PageEntrance(page: Int, detail: Boolean, content: @Composable () -> Unit) {
     val destination = page to detail
     var previous by remember { mutableStateOf(destination) }
     val horizontal = remember(destination) {
@@ -456,14 +465,9 @@ internal fun PageEntrance(page: Int, detail: Boolean, backdrop: DockBackdrop? = 
         Animatable(if (previous == destination || !ValueAnimator.areAnimatorsEnabled()) 1f else 0f)
     }
     SideEffect { previous = destination }
-    val currentBackdrop by rememberUpdatedState(backdrop)
     LaunchedEffect(progress) {
         if (progress.value < 1f) {
-            val animate: suspend () -> Unit = {
-                progress.animateTo(1f, tween(durationMillis = 180, easing = LinearOutSlowInEasing))
-            }
-            val glass = currentBackdrop
-            if (glass != null) glass.duringPageMotion(animate) else animate()
+            progress.animateTo(1f, tween(durationMillis = 180, easing = LinearOutSlowInEasing))
         }
     }
     val forward = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1

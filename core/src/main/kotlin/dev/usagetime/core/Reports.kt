@@ -98,12 +98,14 @@ object Reports {
             Grain.WEEK -> Dates.week(date) to ChronoUnit.WEEKS
             Grain.MONTH -> date.withDayOfMonth(1) to ChronoUnit.MONTHS
         }
-        var cursor = first.atStartOfDay(zone)
+        var cursor = first
         val result = mutableListOf<Window>()
-        while (cursor.toInstant().toEpochMilli() < window.end) {
-            val next = cursor.plus(1, step)
-            result += Window(maxOf(window.start, cursor.toInstant().toEpochMilli()), minOf(window.end, next.toInstant().toEpochMilli()))
-            cursor = next
+        var start = Dates.midnight(cursor, zone)
+        while (start < window.end) {
+            cursor = cursor.plus(1, step)
+            val end = Dates.midnight(cursor, zone)
+            if (end > start) result += Window(maxOf(window.start, start), minOf(window.end, end))
+            start = end
         }
         return result
     }

@@ -4,5 +4,5 @@
     android:targetCellWidth="3" android:targetCellHeight="2"
     android:initialLayout="@layout/usage_widget_categories"
     android:previewLayout="@layout/usage_widget_categories"
-    android:updatePeriodMillis="1800000" android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0" android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen" android:description="@string/widget_categories_description" />

@@ -116,7 +116,7 @@ object DualUsageEngine {
                                 focused.size==1->{val app=validFocus.single();add(metric,if(app in excluded)null else app,end,Evidence.CONFIRMED,"EXPLICIT_WINDOW_FOCUS",nodes.values.filter{it.app==app})}
                                 focused.size>1->add(metric,null,end,Evidence.UNKNOWN,"CONFLICTING_FOCUS")
                                 uncertain->add(metric,null,end,Evidence.UNKNOWN,"AMBIGUOUS_LIFECYCLE")
-                                candidates.any{n->nodes.any{(key,value)->value==n&&key in deniedFocus}}->add(metric,null,end,Evidence.UNKNOWN,"EXPLICIT_FOCUS_ABSENT")
+                                nodes.any{(key,value)->value.stage==ActivityStage.RESUMED&&key in deniedFocus}->add(metric,null,end,Evidence.UNKNOWN,"EXPLICIT_FOCUS_ABSENT")
                                 candidates.map{it.app}.toSet().size==1->{val app=candidates.first().app;add(metric,if(app in excluded)null else app,end,Evidence.INFERRED,"SINGLE_RESUMED_PACKAGE_NOT_FOCUS_PROOF",candidates)}
                                 else->add(metric,null,end,Evidence.UNKNOWN,if(candidates.isEmpty())"NO_PRIMARY_EVIDENCE"else"MULTI_RESUME_WITHOUT_FOCUS")
                             }

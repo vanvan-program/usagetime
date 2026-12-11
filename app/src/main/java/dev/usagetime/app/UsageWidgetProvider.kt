@@ -43,44 +43,27 @@ enum class WidgetStyle(
 
 open class UsageWidgetProvider : AppWidgetProvider() {
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, appWidgetId: Int, options: Bundle) {
-        refreshAsync(context, styleForProvider(), intArrayOf(appWidgetId))
+        schedule(context)
     }
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
-        refreshAsync(context, styleForProvider(), appWidgetIds)
-    }
+    override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) = schedule(context)
 
-    override fun onEnabled(context: Context) {
-        refreshAsync(context, styleForProvider(), null)
-    }
+    override fun onEnabled(context: Context) = schedule(context)
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH) refreshAsync(context, styleForProvider(), null)
+        if (intent.action == ACTION_REFRESH) schedule(context, manual = true)
     }
 
-    private fun styleForProvider(): WidgetStyle? =
-        WidgetStyle.entries.firstOrNull { it.provider == javaClass }
-
-    private fun refreshAsync(context: Context, targetStyle: WidgetStyle?, targetIds: IntArray?) {
-        val manager = AppWidgetManager.getInstance(context)
-        val ids = when {
-            targetIds != null -> targetIds
-            targetStyle != null -> manager.getAppWidgetIds(ComponentName(context, targetStyle.provider))
-            else -> null
-        }
-        if (ids != null && ids.isEmpty()) return
-        if (ids == null && installed(context).isEmpty()) return
+    private fun schedule(context: Context, manual: Boolean = false) {
         val pending = goAsync()
         val appContext = context.applicationContext
-        val scope = (appContext as? UsageTimeApplication)?.observationScope ?: CoroutineScope(Dispatchers.IO)
-        scope.launch {
+        val scope = (appContext as UsageTimeApplication).observationScope
+        scope.launch(Dispatchers.IO) {
             try {
-                WidgetUpdater.refresh(appContext, targetStyle, targetIds)
-            } catch (_: CancellationException) {
-            } catch (_: Exception) {
+                runCatching { enqueue(appContext, manual).result.get() }
             } finally {
-                pending.finish()
+                pending?.finish()
             }
         }
     }
@@ -103,13 +86,19 @@ open class UsageWidgetProvider : AppWidgetProvider() {
             val scope = (appContext as? UsageTimeApplication)?.observationScope ?: CoroutineScope(Dispatchers.IO)
             scope.launch {
                 if (installed(appContext).isNotEmpty()) {
-                    WorkManager.getInstance(appContext).enqueueUniqueWork(
-                        "usage-widget", ExistingWorkPolicy.REPLACE,
-                        OneTimeWorkRequestBuilder<UsageWidgetWorker>().build()
-                    )
+                    enqueue(appContext, manual = false)
                 }
             }
         }
+
+        internal const val MANUAL_REFRESH = "manual-refresh"
+        private fun enqueue(context: Context, manual: Boolean) =
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                if (manual) "usage-widget-manual" else "usage-widget",
+                if (manual) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<UsageWidgetWorker>()
+                    .setInputData(androidx.work.workDataOf(MANUAL_REFRESH to manual)).build()
+            )
 
         fun refreshIntent(context: Context, style: WidgetStyle, id: Int): PendingIntent =
             PendingIntent.getBroadcast(
@@ -127,7 +116,7 @@ class WeekWidgetProvider : UsageWidgetProvider()
 object WidgetUpdater {
     private val refreshMutex = Mutex()
 
-    suspend fun refresh(context: Context, targetStyle: WidgetStyle? = null, targetIds: IntArray? = null) = refreshMutex.withLock {
+    suspend fun refresh(context: Context, targetStyle: WidgetStyle? = null, targetIds: IntArray? = null, manual: Boolean = false) = refreshMutex.withLock {
         val manager = AppWidgetManager.getInstance(context)
         val targets: Map<WidgetStyle, IntArray> = if (targetStyle != null) {
             val ids = targetIds ?: manager.getAppWidgetIds(ComponentName(context, targetStyle.provider))
@@ -140,6 +129,18 @@ object WidgetUpdater {
         val renderer = WidgetRenderer(context)
         try {
             val store = (context as UsageTimeApplication).store
+            if (manual && store.recording && store.permitted()) {
+                val elapsed = android.os.SystemClock.elapsedRealtime()
+                val last = store.lastCollectionElapsed
+                if (last == null || elapsed - last >= 60_000) {
+                    // A manual refresh should show the new report before background maintenance runs.
+                    try {
+                        store.collect(foreground = true)
+                    } catch (_: dev.usagetime.app.data.SyncUnavailable) {
+                        // Keep the last saved report visible while background collection retries.
+                    }
+                }
+            }
             val now = System.currentTimeMillis()
             val zone = ZoneId.systemDefault()
             val day = Dates.date(now, zone)
@@ -172,7 +173,7 @@ object WidgetUpdater {
                 yesterday = yesterdayReport,
                 week = if (needsWeek) report(Window(Dates.midnight(day.minusDays(6), zone), now), Grain.DAY) else null,
                 assignments = if (needsCategories) CategoryPreferences(context).read() else emptyMap(),
-                metricLabel = if (legacy) "旧版用时" else "${metric.label} · ${if (confirmed) "确认＋估计" else "估计累计"}",
+                metricLabel = if (legacy) "旧版用时" else "${metric.label} · ${if (confirmed) "精确记录＋估算" else "仅估算"}",
                 lastCollected = store.last(), permitted = store.permitted()
             )
             if (needsNames) {
@@ -198,9 +199,11 @@ class UsageWidgetWorker(context: Context, parameters: WorkerParameters) : Corout
     override suspend fun doWork(): Result {
         val context = applicationContext
         if (UsageWidgetProvider.installed(context).isEmpty()) return Result.success()
-        if (!context.getSystemService(UserManager::class.java).isUserUnlocked) return Result.retry()
+        if (!context.getSystemService(UserManager::class.java).isUserUnlocked) {
+            return if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }
         return try {
-            WidgetUpdater.refresh(context)
+            WidgetUpdater.refresh(context, manual = inputData.getBoolean(UsageWidgetProvider.MANUAL_REFRESH, false))
             Result.success()
         } catch (error: CancellationException) {
             throw error

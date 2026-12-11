@@ -4,6 +4,10 @@ import android.content.Context
 import dev.usagetime.app.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -14,6 +18,7 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -38,6 +43,7 @@ internal object ApkDownloader {
             .addNetworkInterceptor(trustedHostInterceptor())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.MINUTES)
             .build()
     }
 
@@ -145,7 +151,12 @@ internal object ApkDownloader {
                         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
                         check(sha256.equals(expectedSha256, ignoreCase = true)) { "安装包校验值与发布信息不一致" }
                     }
-                    Files.move(partial.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        Files.move(partial.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    } catch (_: AtomicMoveNotSupportedException) {
+                        Files.move(partial.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
                 } finally {
                     partial.delete()
                 }
@@ -181,39 +192,50 @@ internal object ApkDownloader {
             .header("User-Agent", "UsageTime-Update")
             .get()
             .build()
-        client.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "HTTP ${response.code}" }
-            val body = response.body ?: throw IOException("响应内容为空")
-            val declared = body.contentLength().takeIf { it > 0L }
-            if (declared != null && declared > MAX_APK_BYTES) throw IOException("安装包超过大小上限")
-            if (declared != null && expectedSize != null && expectedSize > 0L && declared != expectedSize) {
-                throw IOException("安装包大小与发布信息不一致")
+        val call = client.newCall(request)
+        coroutineScope {
+            // Cancel a blocked socket read immediately when the parent download is cancelled.
+            val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
             }
-            val total = declared ?: expectedSize
-            var read = 0L
-            var lastEmit = 0L
-            val startedAt = System.nanoTime()
-            body.byteStream().use { input ->
-                partial.outputStream().use { output ->
-                    val buffer = ByteArray(BUFFER_BYTES)
-                    while (true) {
-                        downloadContext.ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        read += count
-                        if (read > MAX_APK_BYTES) throw IOException("安装包超过大小上限")
-                        output.write(buffer, 0, count)
-                        digest?.update(buffer, 0, count)
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= PROGRESS_INTERVAL_MS || (total != null && read >= total)) {
-                            lastEmit = now
-                            onState(progressState(read, total, mirror, index, attemptCount, startedAt))
+            try {
+                call.execute().use { response ->
+                    check(response.isSuccessful) { "HTTP ${response.code}" }
+                    val body = response.body ?: throw IOException("响应内容为空")
+                    val declared = body.contentLength().takeIf { it > 0L }
+                    if (declared != null && declared > MAX_APK_BYTES) throw IOException("安装包超过大小上限")
+                    if (declared != null && expectedSize != null && expectedSize > 0L && declared != expectedSize) {
+                        throw IOException("安装包大小与发布信息不一致")
+                    }
+                    val total = declared ?: expectedSize
+                    var read = 0L
+                    var lastEmit = 0L
+                    val startedAt = System.nanoTime()
+                    body.byteStream().use { input ->
+                        partial.outputStream().use { output ->
+                            val buffer = ByteArray(BUFFER_BYTES)
+                            while (true) {
+                                downloadContext.ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                read += count
+                                if (read > MAX_APK_BYTES) throw IOException("安装包超过大小上限")
+                                output.write(buffer, 0, count)
+                                digest?.update(buffer, 0, count)
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit >= PROGRESS_INTERVAL_MS || (total != null && read >= total)) {
+                                    lastEmit = now
+                                    onState(progressState(read, total, mirror, index, attemptCount, startedAt))
+                                }
+                            }
                         }
                     }
+                    if (read <= 0L) throw IOException("下载内容为空")
+                    onState(progressState(read, total, mirror, index, attemptCount, startedAt))
                 }
+            } finally {
+                watcher.cancel()
             }
-            if (read <= 0L) throw IOException("下载内容为空")
-            onState(progressState(read, total, mirror, index, attemptCount, startedAt))
         }
     }
 

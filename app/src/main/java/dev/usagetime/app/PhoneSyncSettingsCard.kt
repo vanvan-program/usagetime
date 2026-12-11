@@ -3,11 +3,15 @@ package dev.usagetime.app
 import androidx.compose.foundation.selection.toggleable
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -69,7 +73,7 @@ internal fun PhoneSyncSettingsCard(showDesktopData: Boolean) {
         }
     }
     HindsightCard {
-        Text("云端同步 · Hindsight", style = MaterialTheme.typography.titleMedium)
+        Text("云端同步（WebDAV）", style = MaterialTheme.typography.titleMedium)
         Text(
             if (showDesktopData) "通过 WebDAV 双向加密同步：手机上传用时，拉取电脑 用时记桌面版发布的应用用时。默认每小时在 Wi-Fi 下同步，系统省电可能延迟。"
             else "通过 WebDAV 加密上传手机用时，默认每小时在 Wi-Fi 下同步，系统省电可能延迟。开启「显示电脑数据」后才会拉取电脑用时。",
@@ -90,23 +94,36 @@ internal fun PhoneSyncSettingsCard(showDesktopData: Boolean) {
             OutlinedTextField(config.pairingKey, { config = config.copy(pairingKey = it); saved = false },
                 label = { Text("配对码（多台手机需填写相同值）") }, visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Row(Modifier.fillMaxWidth().toggleable(value = config.enabled, role = androidx.compose.ui.semantics.Role.Switch) {
-                config = config.copy(enabled = it); saved = false
-            }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = config.enabled, role = androidx.compose.ui.semantics.Role.Switch) {
+                    config = config.copy(enabled = it); saved = false
+                },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Switch(config.enabled, onCheckedChange = null)
-                Text("启用自动上传", modifier = Modifier.padding(top = 14.dp))
+                Text("启用自动上传")
             }
             Text("配对码是解密密钥，只粘贴到自己的 用时记桌面版。请保存好；丢失后无法解密云端文件。",
                 style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    runCatching { PhoneSyncSettings(context).save(config) }
-                        .onSuccess { error = null; saved = true }
-                        .onFailure { error = it.message }
+                    val toSave = config
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { PhoneSyncSettings(context).save(toSave) } }
+                            .onSuccess { error = null; saved = true }
+                            .onFailure { error = it.message }
+                    }
                 }) { Text(if (saved) "已保存" else "保存配置") }
                 TextButton(onClick = {
                     scope.launch {
-                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("pairingKey", config.pairingKey)))
+                        val clip = ClipData.newPlainText("pairingKey", config.pairingKey)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                        clipboard.setClipEntry(ClipEntry(clip))
                     }
                 }) { Text("复制配对码") }
             }
