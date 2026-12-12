@@ -79,6 +79,7 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         endTrace={android.os.Trace.endAsyncSection("UsageReport.load",it)})
     private var refreshJob:Job?=null
     private var reportSelection:Selection?=null
+    private var loadedRevision = -1L
     fun reportDrawn(data:DisplayData){
         if(selection.isReportPage&&data===pendingDraw){
             lastCpuDrawMillis=(android.os.SystemClock.elapsedRealtimeNanos()-drawRequestedAt)/1_000_000.0
@@ -102,6 +103,8 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
     fun change(update:(Selection)->Selection){
         val previous=selection
         selection=update(previous)
+        val origin = detailParent
+        if (!selection.detail) detailParent = null
         if(!demo&&(selection.metric!=previous.metric||selection.legacy!=previous.legacy)){
             prefs.edit {
                 putString("widget-metric", selection.metric.name)
@@ -111,11 +114,12 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         }
         // These controls only render/filter the already loaded report, even while a query is running.
         if(selection.requiresReport(previous)){
+            if (previous.detail && origin != null && restoreParentReport(origin)) return
             if (canReuseReportForTab(previous)) {
                 reportSelection = selection
                 return
             }
-            if(selection.destination == Destination.Categories)display=display.invalidateReport()
+            if(selection.destination == Destination.Categories || previous.detail != selection.detail)display=display.invalidateReport()
             reload()
         }
     }
@@ -127,7 +131,37 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         // An active request may still be displaying the previous date or metric.
         return if (reportRequests.isRunning) display.report == null else display.report != null
     }
-    private var detailParent: Selection? = null
+    internal class DetailParent(
+        val selection: Selection, val data: DisplayData?, val clock: Long, val zone: ZoneId,
+        val revision: Long, val demo: Boolean, val confirmed: Boolean
+    )
+    private var detailParent: DetailParent? = null
+    internal val parentAppList: DetailParent?
+        get() = detailParent?.takeIf {
+            selection.detail && it.selection.destination == Destination.Apps && it.data != null &&
+                it.demo == demo && it.confirmed == showConfirmed && it.selection.metric == selection.metric &&
+                it.selection.legacy == selection.legacy && it.revision == store.reportRevision.value
+        }
+    internal val detailOrigin: Destination
+        get() = if (selection.detail) detailParent?.selection?.destination ?: Destination.Apps else selection.destination
+
+    private fun restoreParentReport(parent: DetailParent): Boolean {
+        val data = parent.data ?: return false
+        if (selection != parent.selection || demo != parent.demo || showConfirmed != parent.confirmed ||
+            parent.zone != ZoneId.systemDefault() || parent.revision != store.reportRevision.value ||
+            loadError != null || syncError != null || busy) return false
+        val clock = if (demo) now else wallClock()
+        if (clock - parent.clock !in 0L until 60_000L ||
+            Dates.date(clock, parent.zone) != Dates.date(parent.clock, parent.zone)) return false
+        reportRequests.stop()
+        pendingDraw = null
+        display = data
+        reportSelection = selection
+        loadedRevision = parent.revision
+        now = parent.clock
+        zone = parent.zone
+        return true
+    }
 
     fun navigate(destination: Destination) = navigate(destination.id)
 
@@ -135,13 +169,12 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         val destination = Destination.fromId(page)
         val target = if (destination == Destination.Desktop && !showDesktopData) Destination.Overview else destination
         change { current ->
-            val parent = detailParent.takeIf { current.detail }
+            val parent = detailParent?.selection.takeIf { current.detail }
             (parent ?: current).copy(page = target.id, detail = false, app = null,
                 metric = current.metric, legacy = current.legacy,
                 query = if (target == Destination.Apps) parent?.query.orEmpty() else "")
         }
         if (target != Destination.Apps) appQuery = ""
-        detailParent = null
     }
 
     var recentCompareApps by mutableStateOf(emptyList<String>())
@@ -153,7 +186,10 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
     }
 
     fun openApp(pkg: String) {
-        detailParent = selection.takeUnless { it.detail } ?: detailParent
+        if (!selection.detail) {
+            val ready = display.takeIf { it.report != null && !reportRequests.isRunning && loadError == null && !busy }
+            detailParent = DetailParent(selection, ready, now, zone, loadedRevision, demo, showConfirmed)
+        }
         change {
             val comparing = it.destination == Destination.Compare
             it.copy(page = Destination.Apps.id, detail = true, app = pkg, line = true,
@@ -350,8 +386,10 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         reportSelection=s
         val requestedAt=android.os.SystemClock.elapsedRealtimeNanos()
         val previewGeneration = store.todayPreview.generation
+        val revision = store.reportRevision.value
         reportRequests.submit(load={loadDisplay(s,isDemo,clock,z,includeConfirmed)}){result->
             display=result;zone=z;loadError=null
+            loadedRevision = revision
             if (!isDemo && s.destination == Destination.Overview && !s.detail && s.period == Period.TODAY && s.anchor == today) {
                 result.report?.let { store.todayPreview.save(it, z, s.metric, s.legacy, includeConfirmed, previewGeneration) }
             }
@@ -386,17 +424,17 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         labelJob = viewModelScope.launch(Dispatchers.Main){
             val apps=packages()
             if(apps.isEmpty())return@launch
-            resolveLabels(apps)
-            labelTick++
+            if (resolveLabels(apps)) labelTick++
         }
     }
-    private suspend fun resolveLabels(apps:Set<String>){
+    private suspend fun resolveLabels(apps:Set<String>):Boolean{
         val missing=apps.filter{store.cachedLabel(it)==null}
-        if(missing.isEmpty())return
+        if(missing.isEmpty())return false
         try{store.warmLabels(missing)}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){} // Unavailable stored names still have a package-manager fallback.
         for(pkg in missing)if(store.cachedLabel(pkg)==null)store.warmLabel(pkg)
+        return true
     }
     companion object {
         val demoNames=linkedMapOf("com.tencent.mm" to "微信","tv.danmaku.bili" to "哔哩哔哩","com.ss.android.ugc.aweme" to "抖音","com.android.chrome" to "浏览器","com.netease.cloudmusic" to "网易云音乐","com.autonavi.minimap" to "高德地图","com.tencent.mobileqq" to "QQ")

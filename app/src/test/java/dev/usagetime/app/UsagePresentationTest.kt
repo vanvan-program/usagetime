@@ -14,6 +14,72 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class UsagePresentationTest {
+    @Test fun detailSortKeepsMissingLastAndBreaksTiesWithTheLatestTime() {
+        val buckets = listOf(
+            Bucket(0, 100, "早", 50, true, true),
+            Bucket(100, 200, "无记录", 0, false, false),
+            Bucket(200, 300, "晚", 50, false, true),
+            Bucket(300, 400, "零", 0, true, true),
+            Bucket(400, 500, "最高", 60, true, true)
+        )
+        assertEquals(listOf("最高", "晚", "早", "零", "无记录"),
+            UsagePresentation.detailBuckets(buckets, true).map { it.label })
+        assertEquals(buckets.reversed(), UsagePresentation.detailBuckets(buckets, false))
+        assertTrue(UsagePresentation.detailBuckets(emptyList(), true).isEmpty())
+    }
+
+    @Test fun detailRankMatchesTheUnfilteredTimeRankingEvenForTies() {
+        val apps = listOf(AppTotal("second.name", 50L), AppTotal("first.name", 50L))
+        assertEquals(2, UsagePresentation.detailRank(apps, "first.name"))
+        assertNull(UsagePresentation.detailRank(apps, "missing"))
+        assertNull(UsagePresentation.detailRank(emptyList(), null))
+    }
+
+    @Test fun chartSummarySkipsGapsAndFuturePointsAndPreservesTies() {
+        val samples = listOf(
+            Bucket(0, 100, "第一天", 40, true, true),
+            Bucket(100, 200, "缺失", 80, false, false),
+            Bucket(200, 230, "今天", 40, false, true),
+            Bucket(300, 400, "明天", 90, false, true)
+        )
+        val stats = chartSeriesStats(samples, now = 250L, currentStart = 200L)
+        assertEquals(0, stats.peakIndex)
+        assertEquals(2, stats.activeIndex)
+        assertEquals(90L, stats.maximum)
+        assertEquals(-1, chartSeriesStats(samples, null, null).activeIndex)
+        assertEquals(-1, chartSeriesStats(samples, 0L, 0L).peakIndex)
+        assertEquals(-1, chartSeriesStats(listOf(samples.first().copy(millis = 0L)), null, null).peakIndex)
+    }
+
+    @Test fun chartTicksFitNarrowScreensAndPreserveTheActiveBucket() {
+        for (count in listOf(1, 5, 7, 24, 30, 3650)) {
+            for (width in listOf(220f, 272f, 364f, 624f)) {
+                for (active in listOf(-1, 0, count / 3 + 1, count - 1).filter { it < count }) {
+                    val ticks = chartTicks(count, active, -1, width, 5f,
+                        { index -> 38f + (index + .5f) * (width - 50f) / count },
+                        { index -> "12/${index + 5}" },
+                        { label -> if (label == "进行中") 46f else label.length * 9f })
+                    assertTrue(ticks.isNotEmpty())
+                    assertEquals(active >= 0, ticks.any { it.label == "进行中" })
+                    assertTrue(ticks.all { it.center >= it.halfWidth && it.center + it.halfWidth <= width })
+                    assertTrue(ticks.zipWithNext().all { (first, second) ->
+                        first.center + first.halfWidth + 5f <= second.center - second.halfWidth + .001f
+                    })
+                }
+            }
+        }
+    }
+
+    @Test fun chartTicksKeepAllWeekdaysWhenTheyFitAndLimitLongRanges() {
+        var measured = 0
+        fun ticks(count: Int) = chartTicks(count, -1, count - 1, 480f, 6f,
+            { index -> 40f + (index + .5f) * 430f / count }, { it.toString() }, { measured++; 42f })
+        assertEquals(7, ticks(7).size)
+        measured = 0
+        assertEquals("进行中", ticks(100_000).last().label)
+        assertTrue(measured <= 6)
+    }
+
     @Test fun chartTicksUseWholeStepsAndOneUnit() {
         for (peak in listOf(0L, 59_000L, 1_750_000L, 24_000_000L, 1_000_000_000_000L)) {
             val scale = chartScale(peak)
@@ -29,6 +95,14 @@ class UsagePresentationTest {
     }
 
     private val zone = ZoneId.of("Asia/Shanghai")
+
+    @Test fun compactDateRangeKeepsTheYearWhenNeeded() {
+        val start = LocalDate.of(2026, 12, 6)
+        fun range(days: Long) = Window(Dates.midnight(start, zone), Dates.midnight(start.plusDays(days), zone))
+        assertEquals("12月6日", UsagePresentation.windowLabel(range(1), zone, 2026, compact = true))
+        assertEquals("12/6 — 12/12", UsagePresentation.windowLabel(range(7), zone, 2026, compact = true))
+        assertEquals("2026.12.6 — 2027.1.4", UsagePresentation.windowLabel(range(30), zone, 2026, compact = true))
+    }
 
     @Test fun zeroTotalsInCategoriesAndComparisonRequireCoverageOfEveryBucket() {
         val idle = Bucket(0, 100, "1", 0, true, true)

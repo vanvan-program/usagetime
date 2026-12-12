@@ -199,6 +199,41 @@ class HindsightComponentsTest {
         assertEquals(7f, selected(), 0f)
     }
 
+    @Test fun denseChartLocatesTheOriginalPeakAndAllowsClearingIt() {
+        val buckets = List(3653) { index ->
+            Bucket(index.toLong(), index + 1L, "时段$index", if (index == 3182) 120_000L else 60_000L, true, true)
+        }
+        compose.setContent {
+            HindsightTheme(dark = false) {
+                Column(Modifier.width(260.dp)) { UsageChart(buckets) }
+            }
+        }
+        compose.onNodeWithText("定位峰值 ›").performClick()
+        val chart = compose.onNode(hasContentDescription("柱状图", substring = true))
+        assertEquals(3182f, chart.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, 0f)
+        compose.onNodeWithText("时段3182 · 2分钟").performClick()
+        compose.onNodeWithText("定位峰值 ›").assertExists()
+    }
+
+    @Test fun comparisonSelectionIdentifiesBothDatesAndClearsOnSecondTap() {
+        val current = Bucket(10, 20, "12/9", 60_000L, true, true)
+        val prior = current.copy(start = 0, end = 10, label = "12/2", millis = 120_000L)
+        compose.setContent {
+            HindsightTheme(dark = false) {
+                Column(Modifier.width(260.dp)) { UsageChart(listOf(current), listOf(prior)) }
+            }
+        }
+        val chart = compose.onNode(hasContentDescription("柱状图", substring = true))
+        fun description() = chart.fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+        val initial = description()
+        chart.performTouchInput { down(center); up() }
+        assertTrue("12/9" in description() && "12/2" in description())
+        compose.onNodeWithText("12/9").assertExists()
+        compose.onNodeWithText("12/2").assertExists()
+        chart.performTouchInput { down(center); up() }
+        assertEquals(initial, description())
+    }
+
     @Test fun ratioBarRendersProportionalWidths() {
         compose.setContent {
             HindsightTheme(dark = false) {

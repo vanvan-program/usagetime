@@ -4,6 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextAlign
@@ -12,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,8 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +45,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,7 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.usagetime.core.AppTotal
+import dev.usagetime.core.Bucket
 import dev.usagetime.core.Dates
 import dev.usagetime.core.Grain
 import dev.usagetime.core.Period
@@ -158,25 +168,31 @@ internal fun rememberMatchingApps(
 @Composable
 internal fun StatisticsScreen(
     model: UsageModel,
+    listState: LazyListState,
     onGrant: () -> Unit,
     onDiagnostics: () -> Unit,
-    onPickPeriod: () -> Unit
+    onPickPeriod: () -> Unit,
+    selection: Selection = model.selection,
+    data: DisplayData = model.display
 ) {
-    val s = model.selection
-    val r = model.display.report
+    val s = selection
+    val r = data.report
     val insights = if (s.destination == Destination.Overview && !s.detail && r != null) rememberOverviewInsights(model, r) else null
     val notice = if (s.destination == Destination.Overview && !model.demo) recordingNotice(model, r, onGrant, onDiagnostics) else null
-    val listState = rememberLazyListState()
-    LaunchedEffect(s.page, s.detail, s.app) {
-        listState.scrollToItem(0)
-    }
     val appQuery = if (s.destination == Destination.Apps && !s.detail) model.appQuery else ""
     val apps = if (s.destination == Destination.Apps && !s.detail) {
         rememberMatchingApps(model, r?.apps.orEmpty(), appQuery, s.nameSort)
     } else r?.apps.orEmpty()
-    val reversedBuckets = remember(r?.buckets, s.detail) { if (s.detail) r?.buckets.orEmpty().asReversed() else emptyList() }
+    var byDuration by rememberSaveable(s.app) { mutableStateOf(false) }
+    val detailBuckets = remember(r?.buckets, s.detail, byDuration) {
+        if (s.detail) UsagePresentation.detailBuckets(r?.buckets.orEmpty(), byDuration) else emptyList()
+    }
+    val peak = remember(r?.buckets, s.detail) {
+        if (s.detail) r?.buckets?.asSequence()?.filter { it.available }?.maxOfOrNull { it.millis } else null
+    }
 
-    val wideOverview = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840 && s.destination == Destination.Overview
+    val wideOverview = s.destination == Destination.Overview &&
+        LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) { 840.dp.roundToPx() }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -184,11 +200,11 @@ internal fun StatisticsScreen(
         verticalArrangement = Arrangement.spacedBy(if (s.destination == Destination.Apps && !s.detail) 0.dp else HindsightSpacing.sm)
     ) {
         if (s.destination == Destination.Overview || s.destination == Destination.Apps) {
-            item(key = "date") { DateNavigator(model, onPick = onPickPeriod) }
+            item(key = "date") { DateNavigator(model, selection = s, report = r, onPick = onPickPeriod) }
         }
         notice?.let { item(key = "recording-status") { OverviewRecordingNotice(it) } }
 
-        if (model.display.legacyAvailable) {
+        if (data.legacyAvailable) {
             item(key = "legacy") {
                 HindsightCard(contentPadding = 16.dp) {
                     Text(
@@ -208,7 +224,7 @@ internal fun StatisticsScreen(
 
         if (r != null) {
             if (s.destination == Destination.Apps && !s.detail) {
-                item(key = "apps-search") { SearchAndSort(model, r) }
+                item(key = "apps-search") { SearchAndSort(model, r, apps.size, s.nameSort) }
                 if (apps.isEmpty()) {
                     item(key = "empty-apps") {
                         HindsightCard {
@@ -229,63 +245,41 @@ internal fun StatisticsScreen(
                 item(key = "overview-columns") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(HindsightSpacing.lg)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(HindsightSpacing.md)) {
-                            SummaryCard(model, r, insights)
-                            UsageTrendCard(model, r, insights)
+                            SummaryCard(model, r, insights, s, data)
+                            UsageTrendCard(model, r, insights, s)
                         }
                         Box(Modifier.weight(1f)) { OverviewRanking(model, r, apps) }
                     }
                 }
             } else {
                 item(key = "summary") {
-                    SummaryCard(model, r, insights)
+                    SummaryCard(model, r, insights, s, data)
                 }
-                if (r.total > 0L || s.detail || r.buckets.any { it.available }) item(key = "trend") { UsageTrendCard(model, r, insights) }
+                if (r.total > 0L || s.detail || r.buckets.any { it.available }) item(key = "trend") { UsageTrendCard(model, r, insights, s) }
             }
             if (s.detail) {
                 item(key = "app-stats") {
-                    HindsightCard {
-                        HindsightCardTitle("数据概览")
-                        Spacer(Modifier.height(16.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            val peak = remember(r.buckets) { r.buckets.filter { it.available }.maxOfOrNull { it.millis } }
-                            MiniStat("峰值时段", peak?.let(::durationText) ?: "未记录")
-                            MiniStat("记录覆盖", if (r.fullyCovered) "已覆盖" else if (peak != null) "部分记录" else "暂无记录")
-                            MiniStat("应用占比", UsagePresentation.percentOf(r.total, model.display.all?.total ?: 0))
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        TextButton(
-                            onClick = {
-                                model.change {
-                                    it.copy(
-                                        page = 2,
-                                        compareApp = s.app,
-                                        monthly = s.period == Period.MONTH,
-                                        compareA = s.anchor,
-                                        compareB = if (s.period == Period.MONTH) {
-                                            s.anchor.minusMonths(1)
-                                        } else {
-                                            s.anchor.minusWeeks(1)
-                                        },
-                                        detail = false
-                                    )
-                                }
-                            },
-                            contentPadding = PaddingValues(0.dp)
-                        ) {
-                            Text("对比这个应用的历史使用")
+                    DetailStats(r, data, s.app, peak != null) {
+                        model.change {
+                            it.copy(
+                                page = Destination.Compare.id, app = null, compareApp = s.app,
+                                monthly = s.period == Period.MONTH, compareA = s.anchor,
+                                compareB = if (s.period == Period.MONTH) s.anchor.minusMonths(1) else s.anchor.minusWeeks(1),
+                                detail = false
+                            )
                         }
                     }
                 }
-                item(key = "bucket-heading") { SectionLabel("时长明细") }
-                itemsIndexed(reversedBuckets, key = { _, bucket -> bucket.start }, contentType = { _, _ -> "bucket" }) { _, bucket ->
+                item(key = "bucket-heading") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(bucket.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (bucket.available) durationText(bucket.millis) else "未记录",
-                            style = MaterialTheme.typography.labelLarge, color = hindsightColors().textMuted
-                        )
+                        Text("时长明细", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (detailBuckets.size > 1 && peak != null && peak > 0L) {
+                            UnderlineTabs(listOf("按时间", "按时长"), if (byDuration) 1 else 0, { byDuration = it == 1 })
+                        }
                     }
-                    HindsightDivider(Modifier.padding(top = 6.dp))
+                }
+                itemsIndexed(detailBuckets, key = { _, bucket -> bucket.start }, contentType = { _, _ -> "bucket" }) { _, bucket ->
+                    DetailBucketRow(bucket, peak ?: 0L)
                 }
             } else if (s.destination == Destination.Overview && !wideOverview && r.total > 0L) {
                 item(key = "ranking") {
@@ -302,6 +296,62 @@ internal fun StatisticsScreen(
 }
 
 @Composable
+private fun DetailStats(report: UsageReport, data: DisplayData, pkg: String?, available: Boolean, onCompare: () -> Unit) {
+    val rank = remember(data.all, pkg) { UsagePresentation.detailRank(data.all?.apps.orEmpty(), pkg) }
+    val average = remember(report, data.recordedDays) {
+        if (data.recordedDays > 0 && report.unavailableTotalLabel() == null) durationText(report.total / data.recordedDays)
+        else "—"
+    }
+    HindsightCard(contentPadding = 14.dp) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("数据概览", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onCompare, contentPadding = PaddingValues(0.dp)) { Text("对比历史 ›") }
+        }
+        Spacer(Modifier.height(6.dp))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            MiniStat("有记录日均", average, Modifier.padding(end = 8.dp))
+            MiniStat("用时排名", rank?.let { "第 $it 名" } ?: "—", Modifier.padding(end = 8.dp))
+            MiniStat("记录覆盖", if (report.fullyCovered) "已覆盖" else if (available) "部分记录" else "暂无记录")
+        }
+    }
+}
+
+@Composable
+private fun DetailBucketRow(bucket: Bucket, peak: Long) {
+    val colors = hindsightColors()
+    val highest = bucket.available && peak > 0L && bucket.millis == peak
+    val value = remember(bucket) { if (bucket.available) durationText(bucket.millis) else "未记录" }
+    val nameColor = if (highest) colors.accentDeep else colors.textRegular
+    val durationColor = if (highest) colors.accentDeep else colors.textMuted
+    val weight = if (highest) FontWeight.SemiBold else FontWeight.Normal
+    val barColor = if (highest) colors.accent else colors.accent.copy(alpha = .56f)
+    val scale = LocalDensity.current.fontScale
+    val width = LocalWindowInfo.current.containerSize.width
+    val stacked = width < with(LocalDensity.current) { (350.dp * scale).roundToPx() }
+    if (stacked) {
+        Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(bucket.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = nameColor)
+                Text(value, style = MaterialTheme.typography.labelLarge, color = durationColor, fontWeight = weight)
+            }
+            Spacer(Modifier.height(6.dp))
+            if (bucket.available && peak > 0L) RatioBar(bucket.millis.toFloat() / peak, barColor)
+        }
+        return
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(bucket.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = nameColor)
+        Box(Modifier.weight(1.35f)) {
+            if (bucket.available && peak > 0L) RatioBar(bucket.millis.toFloat() / peak, barColor)
+        }
+        Text(value, Modifier.weight(1.15f), textAlign = TextAlign.End, style = MaterialTheme.typography.labelLarge,
+            fontWeight = weight, color = durationColor)
+    }
+}
+
+@Composable
 private fun OverviewRanking(model: UsageModel, r: UsageReport, apps: List<AppTotal>) {
     HindsightCard(contentPadding = 0.dp) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp),
@@ -309,9 +359,9 @@ private fun OverviewRanking(model: UsageModel, r: UsageReport, apps: List<AppTot
             Text("常用应用", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { model.navigate(Destination.Apps) }) { Text("全部 ${apps.size} 个 ›") }
         }
-        apps.take(5).forEachIndexed { index, app ->
+        repeat(minOf(apps.size, 5)) { index ->
             if (index > 0) HindsightDivider()
-            ReportAppRow(model, r, app, index + 1)
+            ReportAppRow(model, r, apps[index], index + 1)
         }
         if (apps.isEmpty()) Text("本期暂无应用记录", Modifier.padding(16.dp),
             style = MaterialTheme.typography.bodySmall, color = hindsightColors().textMuted)
@@ -321,6 +371,13 @@ private fun OverviewRanking(model: UsageModel, r: UsageReport, apps: List<AppTot
 @Composable
 private fun GroupedReportRow(first: Boolean, last: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     val c = hindsightColors()
+    if (!first && !last) {
+        Column(modifier.fillMaxWidth().background(c.border).padding(horizontal = 1.dp).background(c.card)) {
+            HindsightDivider()
+            content()
+        }
+        return
+    }
     val top = if (first) 16.dp else 0.dp
     val bottom = if (last) 16.dp else 0.dp
     val edge = RoundedCornerShape(top, top, bottom, bottom)
@@ -340,11 +397,19 @@ internal fun ReportAppRow(model: UsageModel, report: UsageReport, app: AppTotal,
     val assignments = model.categoryAssignments
     val category = remember(app.app, assignments) { UsageInsights.categoryFor(app.app, assignments) }
     val name = model.label(app.app)
+    val focus = LocalFocusManager.current
+    val interactions = remember { MutableInteractionSource() }
+    val pressed = interactions.collectIsPressedAsState()
+    val focused = interactions.collectIsFocusedAsState()
+    val hovered = interactions.collectIsHoveredAsState()
     var editing by rememberSaveable(app.app) { mutableStateOf(false) }
     if (editing) CategoryDialog(model, app.app) { editing = false }
     Row(
-        Modifier.fillMaxWidth().combinedClickable(role = androidx.compose.ui.semantics.Role.Button,
-            onClickLabel = "打开 $name 详情", onClick = { model.openApp(app.app) },
+        Modifier.fillMaxWidth().drawBehind {
+            if (pressed.value || focused.value) drawRect(c.accentSoft)
+            else if (hovered.value) drawRect(c.fill)
+        }.combinedClickable(interactionSource = interactions, indication = null, role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = "打开 $name 详情", onClick = { focus.clearFocus(); model.openApp(app.app) },
             onLongClickLabel = "修改分类", onLongClick = { editing = true })
             .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -352,20 +417,23 @@ internal fun ReportAppRow(model: UsageModel, report: UsageReport, app: AppTotal,
         Text(rank.toString(), Modifier.widthIn(min = 16.dp), style = MaterialTheme.typography.labelSmall,
             textAlign = TextAlign.Center, color = c.textFaint)
         AppIconTile(model, app.app, 38.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
-                color = c.textStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                    color = c.textStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(remember(app.millis) { durationText(app.millis) }, Modifier.widthIn(max = 120.dp),
+                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                    color = c.textStrong, textAlign = TextAlign.End)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RatioBar(if (report.total > 0L) app.millis.toFloat() / report.total else 0f,
-                    c.categoryColor(category), Modifier.width(40.dp), height = 5.dp)
+                    c.categoryColor(category), Modifier.weight(1f), height = 5.dp)
                 Text(remember(app.millis, report.total, category) {
                     "${UsagePresentation.percentOf(app.millis, report.total)} · ${category.label}"
                 },
                     style = MaterialTheme.typography.labelSmall, color = c.textMuted)
             }
         }
-        Text(durationText(app.millis), Modifier.widthIn(max = 102.dp), style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold, color = c.textStrong, textAlign = TextAlign.End)
     }
 }
 
@@ -384,27 +452,37 @@ internal fun overviewZeroLabel(report: UsageReport, insights: OverviewInsights?)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SummaryCard(model: UsageModel, report: UsageReport, insights: OverviewInsights?) {
+private fun SummaryCard(model: UsageModel, report: UsageReport, insights: OverviewInsights?, selection: Selection, data: DisplayData) {
     val colors = hindsightColors()
-    val selection = model.selection
     val overview = selection.destination == Destination.Overview && !selection.detail && !selection.legacy
-    val zeroLabel = remember(report, insights, overview) { if (overview) overviewZeroLabel(report, insights) else null }
-    val available = if (overview) zeroLabel == null else remember(report.buckets) { report.buckets.any { it.available } }
+    val zeroLabel = remember(report, insights, overview, selection.detail) {
+        when {
+            overview -> overviewZeroLabel(report, insights)
+            selection.detail -> report.unavailableTotalLabel()
+            else -> null
+        }
+    }
+    val available = if (overview || selection.detail) zeroLabel == null else remember(report.buckets) { report.buckets.any { it.available } }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     val label = if (selection.legacy) "旧版累计（未分级）" else selection.metric.displayLabel
     if (selection.detail) {
         HindsightCard(contentPadding = 14.dp) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                AppIconTile(model, selection.app.orEmpty(), 46.dp)
-                Column(Modifier.weight(1f).clickable { showDetails = true }.heightIn(min = 48.dp)) {
-                    Text(if (available) durationText(report.total) else "用时待确认",
-                        style = MaterialTheme.typography.headlineMedium, color = colors.textStrong)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("占总用时 ${UsagePresentation.percentOf(report.total, model.display.all?.total ?: 0)}",
-                            style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
-                        Spacer(Modifier.width(3.dp))
-                        Icon(Icons.Outlined.Info, "查看统计口径", Modifier.size(13.dp), tint = colors.textMuted)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable(onClickLabel = "打开数据说明") { showDetails = true }
+                    .heightIn(min = 48.dp).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    AppIconTile(model, selection.app.orEmpty(), 46.dp)
+                    Column {
+                        Text(zeroLabel ?: durationText(report.total),
+                            style = MaterialTheme.typography.headlineMedium, color = colors.textStrong)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val total = data.all?.total ?: 0L
+                            Text(if (available && total > 0L) "占总用时 ${UsagePresentation.percentOf(report.total, total)}" else "查看数据说明",
+                                style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                            Spacer(Modifier.width(3.dp))
+                            Icon(Icons.Outlined.Info, "查看统计口径", Modifier.size(13.dp), tint = colors.textMuted)
+                        }
                     }
                 }
                 CategoryPicker(model, selection.app.orEmpty())
@@ -422,7 +500,7 @@ private fun SummaryCard(model: UsageModel, report: UsageReport, insights: Overvi
                 if (report.total == 0L) {
                     Text(if (zeroLabel == null) "本期使用时长为 0分钟" else if (selection.period == Period.TODAY) "今天还没有可统计的使用记录" else "本期还没有可统计的使用记录",
                         style = MaterialTheme.typography.titleMedium)
-                    model.display.last?.let { Text("最近保存 " + Instant.ofEpochMilli(it).atZone(model.zone).format(AS_OF_TIME_FORMATTER),
+                data.last?.let { Text("最近保存 " + Instant.ofEpochMilli(it).atZone(model.zone).format(AS_OF_TIME_FORMATTER),
                         style = MaterialTheme.typography.bodySmall, color = colors.textMuted) }
                     TextButton(onClick = model::refresh) { Text("立即同步记录") }
                 } else if (zeroLabel != null) {
@@ -436,7 +514,7 @@ private fun SummaryCard(model: UsageModel, report: UsageReport, insights: Overvi
         }
     }
     if (!selection.detail && report.total > 0) {
-        OverviewInsightStrip(insights, if (model.display.recordedDays > 1) report.total / model.display.recordedDays else null) { showDetails = true }
+        OverviewInsightStrip(insights, if (data.recordedDays > 1) report.total / data.recordedDays else null) { showDetails = true }
     }
     if (showDetails) {
         ModalBottomSheet(onDismissRequest = { showDetails = false }, containerColor = colors.card) {
@@ -452,8 +530,8 @@ private fun SummaryCard(model: UsageModel, report: UsageReport, insights: Overvi
                     else -> "本期累计采用估算时长。"
                 }, color = colors.textMuted)
                 Text("记录范围 · " + UsagePresentation.windowLabel(report.window, model.zone, Dates.date(model.now, model.zone).year))
-                Text("有记录 ${model.display.recordedDays} 天 · ${report.apps.size} 个应用")
-                var systemHistoryDays by remember(report.window, model.zone, model.demo) { mutableStateOf(0) }
+                Text("有记录 ${data.recordedDays} 天 · ${report.apps.size} 个应用")
+                var systemHistoryDays by remember(report.window, model.zone, model.demo) { mutableIntStateOf(0) }
                 LaunchedEffect(report.window, model.zone, model.demo) {
                     systemHistoryDays = if (model.demo) 0 else runCatching {
                         model.store.systemHistoryDays(report.window, model.zone)
@@ -466,8 +544,8 @@ private fun SummaryCard(model: UsageModel, report: UsageReport, insights: Overvi
                         color = colors.textMuted
                     )
                 }
-                if (available && model.display.recordedDays > 0) {
-                    Text("已记录日均 · " + durationText(report.total / model.display.recordedDays))
+                if (available && data.recordedDays > 0) {
+                    Text("已记录日均 · " + durationText(report.total / data.recordedDays))
                 }
                 if (insights != null) OverviewCoverage(insights)
                 var expanded by rememberSaveable { mutableStateOf(false) }
@@ -483,9 +561,8 @@ private fun SummaryCard(model: UsageModel, report: UsageReport, insights: Overvi
 }
 
 @Composable
-private fun UsageTrendCard(model: UsageModel, report: UsageReport, insights: OverviewInsights?) {
+private fun UsageTrendCard(model: UsageModel, report: UsageReport, insights: OverviewInsights?, s: Selection) {
     val c = hindsightColors()
-    val s = model.selection
     val today = Dates.date(model.now, model.zone)
     HindsightCard(contentPadding = HindsightSpacing.sm) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -540,10 +617,12 @@ private fun UsageTrendCard(model: UsageModel, report: UsageReport, insights: Ove
 internal fun DateNavigator(
     model: UsageModel,
     modifier: Modifier = Modifier,
+    selection: Selection = model.selection,
+    report: UsageReport? = model.display.report,
     onPick: () -> Unit
 ) {
     val c = hindsightColors()
-    val s = model.selection
+    val s = selection
     val today = Dates.date(model.now, model.zone)
     Row(
         modifier,
@@ -559,14 +638,14 @@ internal fun DateNavigator(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(AppIcons.CalendarMonth, null, Modifier.size(16.dp), tint = c.textMuted)
                 Text(
-                    model.display.report?.let {
+                    report?.let {
                         val containsToday = it.window.end > Dates.midnight(today, model.zone) && it.window.start <= model.now
-                        UsagePresentation.windowLabel(it.window, model.zone, today.year) +
+                        UsagePresentation.windowLabel(it.window, model.zone, today.year, compact = LocalDensity.current.fontScale > 1.15f) +
                             if (containsToday && s.period != Period.TODAY) " · 含今天" else ""
                     } ?: "正在读取",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.textMuted,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -611,16 +690,25 @@ private fun DateNavButton(
 }
 
 @Composable
-private fun SearchAndSort(model: UsageModel, report: UsageReport) {
-    val s = model.selection
+private fun SearchAndSort(model: UsageModel, report: UsageReport, matchCount: Int, nameSort: Boolean) {
+    val colors = hindsightColors()
+    val query = model.appQuery
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${report.apps.size} 个应用 · 共 ${durationText(report.total)} · 长按改分类", Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall, color = hindsightColors().textMuted)
-            UnderlineTabs(listOf("按时长", "按名称"), if (s.nameSort) 1 else 0,
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (query.isEmpty()) "${report.apps.size} 个应用" else "找到 $matchCount 个应用",
+                        Modifier.alignByBaseline(), style = MaterialTheme.typography.titleSmall, color = colors.textStrong)
+                    Text(if (query.isEmpty()) "共 ${durationText(report.total)}" else "共 ${report.apps.size} 个应用",
+                        Modifier.alignByBaseline(), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                }
+                if (matchCount > 0) Text("长按应用可修改分类", style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted)
+            }
+            UnderlineTabs(listOf("按时长", "按名称"), if (nameSort) 1 else 0,
                 { index -> model.change { it.copy(nameSort = index == 1) } })
         }
-        HindsightSearchField(model.appQuery, model::updateAppQuery, "搜索应用名称…")
+        HindsightSearchField(query, model::updateAppQuery, "搜索应用名称或包名")
     }
 }

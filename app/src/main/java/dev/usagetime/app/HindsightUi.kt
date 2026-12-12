@@ -507,7 +507,7 @@ fun UnderlineTabs(
                 val cellWidth = size.width / labels.size
                 val left = if (layoutDirection == LayoutDirection.Ltr) slot.value
                     else labels.lastIndex - slot.value
-                drawRoundRect(c.card, Offset(left * cellWidth, 0f),
+                drawRoundRect(if (c.dark) c.accentSoft else c.card, Offset(left * cellWidth, 0f),
                     Size(cellWidth, size.height), CornerRadius(8.dp.toPx()))
             },
         verticalAlignment = Alignment.CenterVertically
@@ -524,7 +524,7 @@ fun UnderlineTabs(
                 Text(
                     label, style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) c.textStrong else c.textMuted,
+                    color = if (active) c.accentDeep else c.textMuted,
                     textAlign = TextAlign.Center
                 )
             }

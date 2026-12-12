@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
@@ -51,7 +52,7 @@ private val MONTH_YEAR_FORMATTER = DateTimeFormatter.ofPattern("yyyy年M月")
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-internal fun CompareScreen(model: UsageModel) {
+internal fun CompareScreen(model: UsageModel, listState: LazyListState) {
     val c = hindsightColors()
     val s = model.selection
     val today = Dates.date(model.now, model.zone)
@@ -110,6 +111,7 @@ internal fun CompareScreen(model: UsageModel) {
     }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LocalPageBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -215,7 +217,7 @@ internal fun CompareScreen(model: UsageModel) {
             }
             item {
                 HindsightCard(contentPadding = 14.dp) {
-                    HindsightCardTitle("周期趋势", "点选或长按后拖动查看用时") {
+                    HindsightCardTitle("周期趋势") {
                         UnderlineTabs(
                             labels = listOf("柱状", "折线"),
                             selected = if (s.line) 1 else 0,

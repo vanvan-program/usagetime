@@ -121,7 +121,12 @@ internal fun HindsightToolbar(
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (selection.detail) "返回应用列表" else "返回上一级",
+                val description = when {
+                    !selection.detail -> "返回上一级"
+                    model.detailOrigin == Destination.Apps -> "返回应用列表"
+                    else -> "返回${model.detailOrigin.title}"
+                }
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, description,
                     tint = colors.textRegular)
             }
         } else if (page == 0) {

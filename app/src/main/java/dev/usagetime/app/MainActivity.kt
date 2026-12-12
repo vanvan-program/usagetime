@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
@@ -42,6 +44,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -57,9 +61,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -234,8 +241,10 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
             model.message = null
         }
     }
-    val returnToApps = { model.navigate(Destination.Apps) }
-    BackHandler(model.selection.detail, onBack = returnToApps)
+    val returnFromDetail = { model.navigate(model.detailOrigin) }
+    BackHandler(model.selection.detail, onBack = returnFromDetail)
+    val reportList = key(model.detailOrigin, model.demo) { rememberLazyListState() }
+    val categoryState = key(model.detailOrigin, model.demo) { rememberSaveableStateHolder() }
     var desktopParent by rememberSaveable { mutableIntStateOf(0) }
     val currentPage = model.selection.page
     if (currentPage == 0 || currentPage == 3) SideEffect { desktopParent = currentPage }
@@ -254,6 +263,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
             ReportDateDialog(model, mode, onDismiss = { datePicker = null })
         }
         val rendered = model.display
+        val parentList = model.parentAppList
         val startupWorkGate = (context.applicationContext as? UsageTimeApplication)?.startupWorkGate
         val initialReportReady = rendered.report != null || model.loadError != null || !s.isReportPage
         val loadingReport = s.isReportPage && (model.permitted || model.demo || rendered.first != null) &&
@@ -328,6 +338,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                 Scaffold(
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding(),
                     containerColor = Color.Transparent,
+                    contentColor = c.textStrong,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = { SnackbarHost(snack) },
                     bottomBar = {
@@ -374,7 +385,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                                         onCalendar = { datePicker = ReportDateMode.RANGE },
                                         onRefresh = model::refresh,
                                         onBack = when {
-                                            s.detail -> returnToApps
+                                            s.detail -> returnFromDetail
                                             s.destination == Destination.Settings && settingsSection != null -> settingsBack
                                             s.destination == Destination.Desktop -> returnFromDesktop
                                             else -> null
@@ -423,7 +434,7 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                                                 PermissionScreen(model, onGrant = openUsageAccess)
                                             model.loadError != null && rendered.report == null ->
                                                 ErrorBanner(error = model.loadError.orEmpty(), onRetry = model::reload)
-                                            loadingReport -> {
+                                            loadingReport && parentList == null -> {
                                                 val preview = model.savedTodayPreview()
                                                 if (preview == null) ReportLoadingSkeleton()
                                                 else SavedTodaySummary(preview, if (s.legacy) "旧版累计" else s.metric.displayLabel)
@@ -432,9 +443,13 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
                                                 isRefreshing = model.busy, onRefresh = model::refresh
                                             ) {
                                                 when (s.destination) {
-                                                    Destination.Categories -> CategoriesScreen(model, onPickPeriod)
-                                                    Destination.Compare -> CompareScreen(model)
-                                                    else -> StatisticsScreen(model, openUsageAccess, showDiagnostics, onPickPeriod)
+                                                    Destination.Categories -> categoryState.SaveableStateProvider("categories") {
+                                                        CategoriesScreen(model, onPickPeriod)
+                                                    }
+                                                    Destination.Compare -> CompareScreen(model, reportList)
+                                                    Destination.Apps -> AppReports(model, reportList, loadingReport,
+                                                        openUsageAccess, showDiagnostics, onPickPeriod)
+                                                    else -> StatisticsScreen(model, reportList, openUsageAccess, showDiagnostics, onPickPeriod)
                                                 }
                                             }
                                         }
@@ -449,7 +464,65 @@ fun UsageApp(model: UsageModel = viewModel(), widgetNavigation: WidgetNavigation
     }
 }
 
-/** Only the current page is composed, so a rapid tab change cannot leave a stale page interactive. */
+private data class AppDetailPage(val selection: Selection, val data: DisplayData)
+
+@Composable
+private fun AppReports(
+    model: UsageModel,
+    listState: LazyListState,
+    loading: Boolean,
+    onGrant: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onPickPeriod: () -> Unit
+) {
+    val current = model.selection
+    val parent = model.parentAppList
+    val ranking = if (current.detail) parent?.data else model.display
+    val rankingSelection = parent?.selection ?: current
+    if (ranking != null) {
+        ReportLayer(visible = !current.detail) {
+            StatisticsScreen(model, listState, onGrant, onDiagnostics, onPickPeriod, rankingSelection, ranking)
+        }
+    }
+
+    var previous by remember(ranking, model.demo) { mutableStateOf<AppDetailPage?>(null) }
+    val showDetail = current.detail && !loading
+    val detail = if (showDetail) {
+        val data = model.display
+        val page = remember(current, data) { AppDetailPage(current, data) }
+        SideEffect {
+            previous = page.takeIf {
+                ranking != null && current.period == rankingSelection.period &&
+                    current.anchor == rankingSelection.anchor && (data.report?.buckets?.size ?: 0) <= 31
+            }
+        }
+        page
+    } else previous
+    if (detail != null) {
+        val selection = detail.selection
+        key(selection.period, selection.anchor, selection.grain, selection.custom) {
+            val detailState = key(selection.app) { rememberLazyListState() }
+            ReportLayer(visible = showDetail) {
+                StatisticsScreen(model, detailState, onGrant, onDiagnostics, onPickPeriod, selection, detail.data)
+            }
+        }
+    }
+    if (loading) ReportLoadingSkeleton()
+}
+
+@Composable
+private fun ReportLayer(visible: Boolean, content: @Composable () -> Unit) {
+    val semantics = if (visible) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() }
+    Box(semantics.layout { measurable, constraints ->
+        if (visible) {
+            val list = measurable.measure(constraints)
+            layout(list.width, list.height) { list.place(0, 0) }
+        } else {
+            layout(constraints.minWidth, constraints.minHeight) {}
+        }
+    }) { content() }
+}
+
 @Composable
 internal fun PageEntrance(page: Int, detail: Boolean, content: @Composable () -> Unit) {
     val destination = page to detail
@@ -477,7 +550,7 @@ internal fun PageEntrance(page: Int, detail: Boolean, content: @Composable () ->
             val remaining = 1f - progress.value
             translationX = horizontal * forward * 18.dp.toPx() * remaining
             translationY = if (horizontal == 0) 8.dp.toPx() * remaining else 0f
-            alpha = 1f - 0.12f * remaining
+            alpha = if (horizontal == 0) 1f - 0.12f * remaining else 1f
         }) { content() }
     }
 }

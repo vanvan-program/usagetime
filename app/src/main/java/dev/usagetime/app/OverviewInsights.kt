@@ -154,8 +154,9 @@ internal fun rememberOverviewInsights(model:UsageModel, report:UsageReport):Over
     val window=report.window
     val inputs=OverviewRequest(window,zone,selection.period,selection.metric,selection.legacy,selection.grain,demo,confirmed,revision)
     val state=remember(model,inputs){mutableStateOf(model.overviewCache.get(inputs))}
-    LaunchedEffect(state,model.computing){
-        if(model.computing || model.overviewCache.get(inputs)!=null)return@LaunchedEffect
+    val computing = model.computing
+    LaunchedEffect(state, report, computing){
+        if(computing || model.display.report !== report || model.overviewCache.get(inputs)!=null)return@LaunchedEffect
         if(selection.legacy){
             state.value=OverviewInsights(coverageNote="旧版记录未保存四类证据",compareNote="旧版记录未分级")
             return@LaunchedEffect
@@ -209,17 +210,28 @@ internal fun rememberOverviewInsights(model:UsageModel, report:UsageReport):Over
 internal fun OverviewInsightStrip(insights: OverviewInsights?, dailyAverage: Long?, onDetails: () -> Unit) {
     val colors = hindsightColors()
     val comparison = insights?.comparison?.takeIf { it.matched > 0 }
-    val delta = comparison?.let { it.current - it.previous }
-    val change = when {
-        delta == null -> null
-        delta > 0 -> "↑ 多用 ${durationText(delta)}"
-        delta < 0 -> "↓ 少用 ${durationText(-delta)}"
-        else -> "与上期持平"
+    if (comparison != null || dailyAverage != null) {
+        FlowRow(Modifier.fillMaxWidth().padding(top = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (comparison != null) {
+                val delta = comparison.current - comparison.previous
+                val change = when {
+                    delta > 0 -> "↑ 多用 ${durationText(delta)}"
+                    delta < 0 -> "↓ 少用 ${durationText(-delta)}"
+                    else -> "持平"
+                }
+                val tint = colors.changeColor(delta, comparison.previous)
+                Text("较上期同期 $change", Modifier.background(tint.copy(alpha = .09f), HindsightShapes.small)
+                    .padding(horizontal = 8.dp, vertical = 3.dp), color = tint,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (dailyAverage != null) {
+                Text("日均 ${durationText(dailyAverage)}", Modifier.padding(vertical = 3.dp),
+                    color = colors.textMuted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
-    val subtitle = listOfNotNull(change?.let { "$it · 较上期同期" }, dailyAverage?.let { "日均 ${durationText(it)}" })
-    if (subtitle.isNotEmpty()) Text(subtitle.joinToString(" · "),
-        color = colors.changeColor(delta ?: 0, comparison?.previous ?: 0),
-        style = MaterialTheme.typography.bodySmall)
     if (insights?.cells?.any { !it.future && it.missing } == true) {
         TextButton(onClick = onDetails, contentPadding = PaddingValues(0.dp)) { Text("部分时段无记录 ›", color = colors.warning) }
     }

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -54,10 +55,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.usagetime.core.Bucket
@@ -75,10 +78,35 @@ import kotlin.math.roundToInt
 private const val DETAILED_BUCKET_LIMIT = 32
 
 private object ChartInsets {
-    val left = 44.dp
     val right = 12.dp
-    val top = 12.dp
-    val bottom = 24.dp
+}
+
+internal data class ChartTick(val center: Float, val label: String, val halfWidth: Float)
+
+internal fun chartTicks(
+    count: Int, active: Int, activeRight: Int, width: Float, gap: Float,
+    center: (Int) -> Float, label: (Int) -> String, measure: (String) -> Float
+): List<ChartTick> {
+    if (count <= 0 || width <= 0f) return emptyList()
+    val last = count - 1
+    val current = listOf(active, activeRight).filter { it in 0..last }
+    val indices = if (count <= 7) (0..last).toList() else listOf(0, count / 3, count * 2 / 3, last)
+    val candidates = (current + listOf(0, last) + indices).distinct().mapNotNull { index ->
+        val text = if (index in current) "进行中" else label(index)
+        val half = measure(text) / 2f
+        if (text.isEmpty() || half * 2f > width) null
+        else index to ChartTick(center(index).coerceIn(half, width - half), text, half)
+    }
+    fun overlaps(first: ChartTick, second: ChartTick) =
+        kotlin.math.abs(first.center - second.center) < first.halfWidth + second.halfWidth + gap
+    val ordered = candidates.map { it.second }.sortedBy { it.center }
+    if (ordered.zipWithNext().none { (first, second) -> overlaps(first, second) }) return ordered
+    val chosen = mutableListOf<ChartTick>()
+    for ((index, tick) in candidates) {
+        if (count in 5..7 && index != last && index % 2 != 0 && index !in current) continue
+        if (chosen.none { overlaps(it, tick) }) chosen.add(tick)
+    }
+    return chosen.sortedBy { it.center }
 }
 
 internal data class ChartScale(val stepMinutes: Long, val intervals: Int) {
@@ -88,6 +116,25 @@ internal data class ChartScale(val stepMinutes: Long, val intervals: Int) {
         stepMinutes % 60L == 0L -> "${tick * stepMinutes / 60}时"
         else -> "${tick * stepMinutes}分"
     }
+}
+
+internal data class ChartSeriesStats(val maximum: Long, val peakIndex: Int, val activeIndex: Int)
+
+internal fun chartSeriesStats(buckets: List<Bucket>, now: Long?, currentStart: Long?): ChartSeriesStats {
+    var maximum = 0L
+    var peakIndex = -1
+    var peakMillis = 0L
+    var activeIndex = -1
+    buckets.forEachIndexed { index, bucket ->
+        maximum = max(maximum, bucket.millis)
+        if (now != null && bucket.start >= now) return@forEachIndexed
+        if (currentStart != null && bucket.start >= currentStart) activeIndex = index
+        if (bucket.available && bucket.millis > peakMillis) {
+            peakIndex = index
+            peakMillis = bucket.millis
+        }
+    }
+    return ChartSeriesStats(maximum, peakIndex, activeIndex)
 }
 
 internal fun chartScale(peakMillis: Long): ChartScale {
@@ -155,11 +202,19 @@ fun UsageChart(
         }
     }
 
-    val scale = remember(left, right) {
-        chartScale(max(left.maxOfOrNull { it.millis } ?: 0L, right?.maxOfOrNull { it.millis } ?: 0L))
-    }
+    val primary = remember(left, now, currentStart) { chartSeriesStats(left, now, currentStart) }
+    val comparison = remember(right, now, currentStart) { right?.let { chartSeriesStats(it, now, currentStart) } }
+    val activeIndex = primary.activeIndex
+    val activeRight = comparison?.activeIndex ?: -1
+    val scale = remember(primary.maximum, comparison?.maximum) { chartScale(max(primary.maximum, comparison?.maximum ?: 0L)) }
     val maxMs = scale.topMillis
-    val barColor = if (right == null) c.accent.copy(alpha = 0.55f) else c.accent
+    val leftPadding = remember(scale, paint, density) {
+        val widest = (0..scale.intervals).maxOf { paint.measureText(scale.label(it)) }
+        with(density) { max(38.dp.toPx(), widest + 8.dp.toPx()) }
+    }
+    val topPadding = with(density) { max(12.dp.toPx(), textSize * .7f) }
+    val bottomPadding = with(density) { max(24.dp.toPx(), textSize + 10.dp.toPx()) }
+    val barColor = if (right == null) c.accent.copy(alpha = if (c.dark) .76f else .66f) else c.accent
     val gridDash = remember(density) {
         PathEffect.dashPathEffect(floatArrayOf(with(density) { 2.dp.toPx() }, with(density) { 4.dp.toPx() }))
     }
@@ -178,14 +233,13 @@ fun UsageChart(
         val px = with(density) { 5.dp.toPx() }
         CornerRadius(px, px)
     }
-    val labelIndices = remember(count, density.fontScale) {
-        if (count <= 7 && density.fontScale <= 1.2f) (0 until count).toList()
-        else listOf(0, count / 3, count * 2 / 3, count - 1).distinct()
+    val peakBucket = left.getOrNull(primary.peakIndex)
+    val peak = remember(peakBucket) {
+        peakBucket?.let { "${it.label} · ${durationText(it.millis)}" }
     }
-    val summary = remember(left, right, now, currentStart) {
-        val peak = left.filter { it.available && (now == null || it.start < now) }.maxByOrNull { it.millis }
-        val highest = peak?.let { "本期最高 ${it.label}，${durationText(it.millis)}。" }.orEmpty()
-        val ongoing = if (left.any(::active) || right?.any(::active) == true) "含进行中的时段。" else ""
+    val summary = remember(peak, count, activeIndex, activeRight) {
+        val highest = peak?.let { "本期最高 $it。" }.orEmpty()
+        val ongoing = if (activeIndex >= 0 || activeRight >= 0) "含进行中的时段。" else ""
         "共 $count 个时段。$highest$ongoing"
     }
     val readings = remember(left, right, now, leftCaptions, currentStart) {
@@ -199,30 +253,16 @@ fun UsageChart(
         ).joinToString("　")
     }
     Column {
-        Box(
-            Modifier.fillMaxWidth().heightIn(min = 28.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (selection.intValue >= 0) {
-                FloatingChartReading(readings, selection, count)
-            } else {
-                Text(
-                    "点选或长按拖动查看时段",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.textFaint
-                )
-            }
-        }
+        ChartReadout(readings, selection, count, leftPadding, peak.takeIf { right == null }, primary.peakIndex)
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(if (density.fontScale > 1.2f) 180.dp else 116.dp)
                 .semantics {
                     val index = selection.intValue
-                    val point = readings[index.coerceAtLeast(0)]
                     val style = if (line) "折线图" else "柱状图"
                     contentDescription = if (index < 0) "$style，$summary 点击或长按后拖动查看用时。"
-                    else "$style。${point.label}，${point.description}。"
+                    else readings[index].let { "$style。${it.label}，${it.description}。" }
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         index.coerceAtLeast(0).toFloat(),
                         0f..(count - 1).toFloat(),
@@ -233,29 +273,29 @@ fun UsageChart(
                         true
                     }
                 }
-                .pointerInput(selection, count) {
+                .pointerInput(selection, count, leftPadding) {
                     detectTapGestures {
-                        val tapped = bucketAt(it.x, count)
+                        val tapped = bucketAt(it.x, count, leftPadding)
                         selection.intValue = if (selection.intValue == tapped) -1 else tapped
                     }
                 }
-                .pointerInput(selection, count) {
+                .pointerInput(selection, count, leftPadding) {
                     detectDragGesturesAfterLongPress(
                         onDragStart = {
                             haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            selection.intValue = bucketAt(it.x, count)
+                            selection.intValue = bucketAt(it.x, count, leftPadding)
                         }
                     ) { change, _ ->
-                        selection.intValue = bucketAt(change.position.x, count)
+                        selection.intValue = bucketAt(change.position.x, count, leftPadding)
                     }
                 }
         ) {
             Spacer(Modifier.matchParentSize().graphicsLayer()
                 .drawWithCache {
-                    val leftInset = ChartInsets.left.toPx()
+                    val leftInset = leftPadding
                     val rightInset = ChartInsets.right.toPx()
-                    val topInset = ChartInsets.top.toPx()
-                    val bottomInset = ChartInsets.bottom.toPx()
+                    val topInset = topPadding
+                    val bottomInset = bottomPadding
                     val chartWidth = (size.width - leftInset - rightInset).coerceAtLeast(1f)
                     val chartHeight = (size.height - topInset - bottomInset).coerceAtLeast(1f)
                     val baseline = topInset + chartHeight
@@ -263,17 +303,13 @@ fun UsageChart(
 
                     fun x(index: Int) = leftInset + slot * (index + 0.5f)
                     fun barHeight(millis: Long) = (millis.toDouble() / maxMs * chartHeight).toFloat()
-                    fun pointY(millis: Long, progress: Float) =
-                        baseline - barHeight(if (progress == 1f) millis else (millis * progress).toLong())
+                    fun pointY(millis: Long) = baseline - barHeight(millis)
 
                     val gridLines = (0..scale.intervals).map { tick ->
                         (baseline - chartHeight * tick / scale.intervals) to scale.label(tick)
                     }
-                    val activeIndex = left.indexOfLast(::active)
-                    val activeRight = right?.indexOfLast(::active) ?: -1
-                    val axisLabels = (labelIndices + listOf(activeIndex, activeRight).filter { it >= 0 }).distinct().sorted().map { index ->
-                        x(index) to if (index == activeIndex || index == activeRight) "进行中" else (left.getOrNull(index) ?: right?.getOrNull(index))?.label.orEmpty()
-                    }
+                    val axisLabels = chartTicks(count, activeIndex, activeRight, size.width, 5.dp.toPx(),
+                        ::x, { index -> (left.getOrNull(index) ?: right?.getOrNull(index))?.label.orEmpty() }, paint::measureText)
                     val statusSlots = if (count > DETAILED_BUCKET_LIMIT) emptyList() else left.indices.filter { !left[it].available }
                     val gridStrokeWidth = 1.dp.toPx()
                     val labelStartX = 1.dp.toPx()
@@ -286,15 +322,16 @@ fun UsageChart(
                     val compareFill = c.peach.copy(alpha = 0.16f)
                     val compareOutline = c.peach.copy(alpha = 0.72f)
 
-                    fun seriesPath(points: List<Bucket>, progress: Float): Path {
+                    fun seriesPath(points: List<Bucket>): Path {
                         val path = Path()
                         var started = false
                         points.forEachIndexed { index, bucket ->
-                            if (bucket.available && !active(bucket)) {
-                                val y = pointY(bucket.millis, progress)
-                                if (started) path.lineTo(x(index), y) else path.moveTo(x(index), y)
+                            val recorded = bucket.available && !active(bucket)
+                            if (recorded) {
+                                val height = pointY(bucket.millis)
+                                if (started) path.lineTo(x(index), height) else path.moveTo(x(index), height)
                             }
-                            started = bucket.available && !active(bucket)
+                            started = recorded
                         }
                         return path
                     }
@@ -304,24 +341,27 @@ fun UsageChart(
                         if (bucket.available) barHeight(bucket.millis) else 0f
                     }
 
-                    val leftPath = if (line) seriesPath(left, 1f) else null
-                    val rightPath = if (line) right?.let { seriesPath(it, 1f) } else null
-                    val leftBars = if (line) null else barHeights(left)
+                    val leftPath = if (line) seriesPath(left) else null
+                    val rightPath = if (line) right?.let(::seriesPath) else null
+                    val denseBars = !line && reveal == null && right == null && count > chartWidth
+                    val leftBars = if (line || denseBars) null else barHeights(left)
                     val rightBars = if (line) null else right?.let(::barHeights)
                     // Subpixel bars share a screen column. Keep its peak, with selection on the original buckets.
-                    val denseBarSegments = if (reveal == null && right == null && leftBars != null && count > chartWidth) {
-                        val peaks = FloatArray(chartWidth.toInt().coerceAtLeast(1))
-                        leftBars.forEachIndexed { index, height ->
+                    val denseBarSegments = if (denseBars) {
+                        val peaks = LongArray(chartWidth.toInt().coerceAtLeast(1))
+                        for (index in left.indices) {
+                            val bucket = left[index]
+                            if (!bucket.available) continue
                             val column = (slot * (index + 0.5f)).toInt().coerceAtMost(peaks.lastIndex)
-                            peaks[column] = max(peaks[column], height)
+                            peaks[column] = max(peaks[column], bucket.millis)
                         }
-                        val segments = FloatArray(peaks.count { it > 0f } * 4)
+                        val segments = FloatArray(peaks.count { it > 0L } * 4)
                         var next = 0
-                        peaks.forEachIndexed { column, height ->
-                            if (height > 0f) {
+                        peaks.forEachIndexed { column, millis ->
+                            if (millis > 0L) {
                                 val center = leftInset + column + 0.5f
                                 segments[next++] = center
-                                segments[next++] = baseline - height.coerceAtLeast(minBarHeight)
+                                segments[next++] = baseline - barHeight(millis).coerceAtLeast(minBarHeight)
                                 segments[next++] = center
                                 segments[next++] = baseline
                             }
@@ -374,10 +414,10 @@ fun UsageChart(
                             if (count > DETAILED_BUCKET_LIMIT) return
                             points.forEachIndexed { index, bucket ->
                                 if (bucket.available && (!active(bucket) || bucket.millis > 0)) {
-                                    val point = Offset(x(index), pointY(bucket.millis, 1f))
+                                    val point = Offset(x(index), pointY(bucket.millis))
                                     if (active(bucket)) {
                                         points.getOrNull(index - 1)?.takeIf { it.available }?.let { previous ->
-                                            drawLine(color, Offset(x(index - 1), pointY(previous.millis, 1f)), point,
+                                            drawLine(color, Offset(x(index - 1), pointY(previous.millis)), point,
                                                 strokeWidth = solidLineStroke.width, pathEffect = seriesDash)
                                         }
                                         drawCircle(c.card, dotRadius, point)
@@ -411,11 +451,9 @@ fun UsageChart(
                                     drawSeries(right, rightPath, c.peach, dashed = true)
                                 }
                             }
+                        } else if (denseBarSegments != null && denseBarPaint != null) {
+                            canvas.drawLines(denseBarSegments, denseBarPaint)
                         } else if (leftBars != null) {
-                            if (denseBarSegments != null && denseBarPaint != null) {
-                                canvas.drawLines(denseBarSegments, denseBarPaint)
-                                return@onDrawBehind
-                            }
                             for (index in 0 until count) {
                                 drawLeftBar(index, leftBars.getOrElse(index) { 0f })
                                 val rightHeight = rightBars?.getOrElse(index) { 0f } ?: 0f
@@ -433,31 +471,36 @@ fun UsageChart(
                 }
         )
             Spacer(Modifier.matchParentSize().drawWithCache {
-                val inset = ChartInsets.left.toPx()
+                val inset = leftPadding
                 val slot = (size.width - inset - ChartInsets.right.toPx()).coerceAtLeast(1f) / count
-                val top = ChartInsets.top.toPx()
-                val baseline = size.height - ChartInsets.bottom.toPx()
-                val barWidth = min(24.dp.toPx(), slot * 0.58f)
+                val top = topPadding
+                val baseline = size.height - bottomPadding
+                val barWidth = min(24.dp.toPx(), slot * if (right == null) .58f else .34f)
                 val corner = CornerRadius(min(6.dp.toPx(), barWidth / 2))
                 onDrawBehind {
                     val index = selection.intValue
                     if (index < 0) return@onDrawBehind
-                    val bucket = left.getOrNull(index) ?: right?.getOrNull(index)
                     val centerX = inset + slot * (index + 0.5f)
-                    val value = bucket?.takeIf { it.available }?.millis
-                    val barHeight = ((value ?: 0L) / maxMs * (baseline - top)).toFloat()
-                    val markY = if (value == null) (baseline + top) / 2 else baseline - barHeight
                     drawLine(c.textFaint, Offset(centerX, top), Offset(centerX, baseline), pathEffect = gridDash)
-                    if (bucket != null && (now == null || bucket.start < now)) {
-                        if (value == null) {
-                            drawCircle(c.textMuted, 3.dp.toPx(), Offset(centerX, markY), style = dotRingStroke)
-                        } else if (line || right != null || value == 0L) {
-                            drawCircle(c.accent, 3.5.dp.toPx(), Offset(centerX, markY))
+                    fun mark(bucket: Bucket?, position: Float, color: Color) {
+                        if (bucket == null || (now != null && bucket.start >= now)) return
+                        if (!bucket.available) {
+                            drawCircle(c.textMuted, 3.dp.toPx(), Offset(position, (baseline + top) / 2), style = dotRingStroke)
+                            return
+                        }
+                        val barHeight = (bucket.millis / maxMs * (baseline - top)).toFloat()
+                        if (line || right != null || bucket.millis == 0L) {
+                            val point = Offset(position, baseline - barHeight * if (line) 1f else reveal?.value ?: 1f)
+                            drawCircle(c.card, 4.5.dp.toPx(), point)
+                            drawCircle(color, 3.dp.toPx(), point)
                         } else {
                             val height = (barHeight * (reveal?.value ?: 1f)).coerceAtLeast(1.5.dp.toPx())
-                            drawRoundRect(c.accent, Offset(centerX - barWidth / 2, baseline-height), Size(barWidth,height), corner)
+                            drawRoundRect(color, Offset(position - barWidth / 2, baseline-height), Size(barWidth,height), corner)
                         }
                     }
+                    val shift = if (right == null || line) 0f else barWidth * .55f
+                    mark(left.getOrNull(index), centerX - shift, c.accent)
+                    if (right != null) mark(right.getOrNull(index), centerX + shift, c.peach)
                 }
             })
         }
@@ -468,8 +511,7 @@ fun UsageChart(
     }
 }
 
-private fun PointerInputScope.bucketAt(x: Float, count: Int): Int {
-    val start = ChartInsets.left.toPx()
+private fun PointerInputScope.bucketAt(x: Float, count: Int, start: Float): Int {
     val width = (size.width - start - ChartInsets.right.toPx()).coerceAtLeast(1f)
     return (((x - start) / width) * count).toInt().coerceIn(0, count - 1)
 }
@@ -481,8 +523,8 @@ private fun chartValue(bucket: Bucket?, now: Long?, captions: Map<Long, String> 
     else -> "未记录"
 }
 
-private class PointReading(val label: String, val current: String, val prior: String?) {
-    val description = if (prior == null) current else "统计 $current  ·  对照 $prior"
+private class PointReading(val label: String, val current: String, val prior: String?, val priorLabel: String? = null) {
+    val description = if (prior == null) current else "统计 $current  ·  对照 ${priorLabel?.plus(" ").orEmpty()}$prior"
 }
 
 private fun formatPoint(left: Bucket?, right: Bucket?, comparing: Boolean, now: Long?, captions: Map<Long, String>) =
@@ -513,14 +555,48 @@ private class ChartReadings(
             if (!current) return chartValue(bucket, now, labels)
             return if (bucket?.available == true) "进行中 · ${durationText(bucket.millis)}" else "进行中 · 暂无读数"
         }
-        PointReading(a?.label ?: b?.label.orEmpty(), reading(a, captions), if (right == null) null else reading(b))
+        PointReading(a?.label.orEmpty(), reading(a, captions), if (right == null) null else reading(b), b?.label)
+    }
+}
+
+@Composable
+private fun ChartReadout(
+    readings: ChartReadings, selection: MutableIntState, count: Int, leftPadding: Float, peak: String?, peakIndex: Int
+) {
+    val colors = hindsightColors()
+    Box(Modifier.fillMaxWidth().heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
+        if (selection.intValue >= 0) {
+            FloatingChartReading(readings, selection, count, leftPadding)
+        } else if (peak != null && count > DETAILED_BUCKET_LIMIT) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("定位峰值 ›", Modifier.clickable(role = Role.Button, onClickLabel = "定位峰值 $peak") {
+                    selection.intValue = peakIndex
+                }.padding(vertical = 5.dp), style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold, color = colors.accentDeep)
+                Text("长按拖动查看时段", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+            }
+        } else if (peak != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("峰值", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                Text(peak, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                    color = colors.accentDeep, fontWeight = FontWeight.SemiBold)
+                if (LocalDensity.current.fontScale <= 1.2f) {
+                    Text("点按或长按拖动", style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.textMuted)
+                }
+            }
+        } else {
+            Text("点选或长按拖动查看时段", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FloatingChartReading(
-    readings: ChartReadings, selection: MutableIntState, count: Int
+    readings: ChartReadings, selection: MutableIntState, count: Int, leftPadding: Float
 ) {
     val index = selection.intValue
     val point = readings[index]
@@ -532,7 +608,8 @@ private fun FloatingChartReading(
             if (point.prior == null) {
                 Text(
                     "${point.label} · ${point.current}",
-                    Modifier.background(colors.accentSoft, shape).border(1.dp, colors.accent.copy(alpha = .18f), shape)
+                    Modifier.clickable(role = Role.Button, onClickLabel = "取消选中") { selection.intValue = -1 }
+                        .background(colors.accentSoft, shape).border(1.dp, colors.accent.copy(alpha = .18f), shape)
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.accentDeep
                 )
@@ -543,16 +620,15 @@ private fun FloatingChartReading(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(point.label, color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
-                    ChartReadingDot(colors.accent, point.current)
-                    ChartReadingDot(colors.peach, point.prior)
+                    ChartReadingDot(colors.accent, point.label, point.current)
+                    ChartReadingDot(colors.peach, point.priorLabel.orEmpty(), point.prior)
                 }
             }
         }
     ) { children, constraints ->
         val chip = children.single().measure(constraints.copy(minWidth = 0))
         val width = constraints.maxWidth
-        val start = ChartInsets.left.toPx()
+        val start = leftPadding
         val step = (width - start - ChartInsets.right.toPx()).coerceAtLeast(1f) / count
         val offset = (start + step * (index + .5f) - chip.width / 2f).roundToInt()
         layout(width, chip.height) {
@@ -562,9 +638,10 @@ private fun FloatingChartReading(
 }
 
 @Composable
-private fun ChartReadingDot(color: Color, text: String) {
+private fun ChartReadingDot(color: Color, date: String, text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Spacer(Modifier.size(7.dp).background(color, CircleShape))
+        if (date.isNotEmpty()) Text(date, color = hindsightColors().textMuted, style = MaterialTheme.typography.labelMedium)
         Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
             color = hindsightColors().textStrong)
     }

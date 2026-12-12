@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.usagetime.app.data.DualCodec
 import dev.usagetime.app.data.HistoryRetention
 import dev.usagetime.app.data.RetentionState
+import dev.usagetime.app.data.SyncUnavailable
 import dev.usagetime.app.data.UsageDatabase
 import dev.usagetime.app.data.UsageStore
 import dev.usagetime.core.*
@@ -20,6 +21,31 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OverviewEvidenceStoreTest {
+    @Test fun failedHistoryQueryRemainsRetryableUntilASuccessfulRead(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "qa-history-${UUID.randomUUID()}.db"
+        val store = UsageStore(context, name)
+        try {
+            org.junit.Assume.assumeTrue(store.permitted())
+            val denied = runCatching { store.importSystemHistory { _, _ -> throw SecurityException() } }
+            assertTrue(denied.exceptionOrNull() is SecurityException)
+            val unavailable = runCatching { store.importSystemHistory { _, _ -> null } }
+            assertTrue(unavailable.exceptionOrNull() is SyncUnavailable)
+            var attempts = 0
+            repeat(2) {
+                val result = store.importSystemHistory { _, _ -> attempts++; emptyList() }
+                assertEquals(0, result.importedDays)
+            }
+            assertEquals(1, attempts)
+            store.importSystemHistory(manual = true) { _, _ -> attempts++; emptyList() }
+            assertEquals(2, attempts)
+        } finally {
+            store.close()
+            context.deleteDatabase(name)
+            context.deleteSharedPreferences("usage-settings-$name")
+        }
+    }
+
     private val zone = ZoneId.of("UTC")
     private val start = Dates.midnight(LocalDate.of(2026, 11, 15), zone)
     private val hour = 3_600_000L

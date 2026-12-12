@@ -38,6 +38,17 @@ internal object UsagePresentation {
     private val hourTick = DateTimeFormatter.ofPattern("HH:mm")
     private val dayTick = DateTimeFormatter.ofPattern("M/d")
 
+    fun detailBuckets(buckets: List<Bucket>, byDuration: Boolean): List<Bucket> {
+        val newestFirst = buckets.asReversed()
+        if (!byDuration) return newestFirst
+        return newestFirst.sortedByDescending { if (it.available) it.millis else Long.MIN_VALUE }
+    }
+
+    fun detailRank(apps: List<AppTotal>, pkg: String?): Int? {
+        val index = apps.indexOfFirst { it.app == pkg }
+        return if (index >= 0) index + 1 else null
+    }
+
     fun trendBuckets(report: UsageReport, period: Period, now: Long, zone: ZoneId): List<Bucket> {
         if (report.window.end != now) return report.buckets
         val today = Dates.date(now, zone)
@@ -117,14 +128,15 @@ internal object UsagePresentation {
     fun windowLabel(
         window: Window,
         zone: ZoneId,
-        referenceYear: Int = LocalDate.now(zone).year
+        referenceYear: Int = LocalDate.now(zone).year,
+        compact: Boolean = false
     ): String {
         val start = Dates.date(window.start, zone)
         val end = Dates.date((window.end - 1).coerceAtLeast(window.start), zone)
-        val format = if (start.year != referenceYear || start.year != end.year) {
-            crossYearDateFormatter
-        } else {
-            sameYearDateFormatter
+        val format = when {
+            start.year != referenceYear || start.year != end.year -> crossYearDateFormatter
+            compact && start != end -> dayTick
+            else -> sameYearDateFormatter
         }
         return if (start == end) start.format(format) else "${start.format(format)} — ${end.format(format)}"
     }

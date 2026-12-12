@@ -18,6 +18,168 @@ class UsageFlowTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
     private fun tab(label: String) = compose.onNode(hasText(label) and isSelectable())
 
+    @Test fun detailPeriodChangeStartsAtTheNewSummaryAndResetsTheBreakdown() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS30); model.navigate(Destination.Apps) }
+        compose.waitUntil(10_000) { !model.computing && !model.busy && model.display.report != null }
+        compose.runOnIdle { model.openApp("com.tencent.mm") }
+        compose.waitUntil(10_000) { !model.computing && model.display.all != null }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToKey("bucket-heading")
+        tab("按时长").performClick()
+        tab("7天").performClick()
+        compose.waitUntil(10_000) { !model.computing && model.display.report?.buckets?.size == 7 }
+        compose.onNodeWithContentDescription("选择统计周期").assertIsDisplayed()
+        compose.onNodeWithText("单应用趋势").assertIsDisplayed()
+        list.performScrollToKey("bucket-heading")
+        tab("按时间").assertIsSelected()
+    }
+
+    @Test fun repeatedAppVisitsShowOnlyTheActiveReportAndResetScrollForAnotherApp() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS30); model.navigate(Destination.Apps) }
+        compose.waitUntil(10_000) { !model.computing && !model.busy && model.display.report != null }
+        val ranking = compose.runOnIdle { model.display }
+        val first = ranking.report!!.apps.first()
+        val second = ranking.report!!.apps[1]
+        for (app in listOf(first, second, first)) {
+            compose.onNode(hasText(model.label(app.app)) and hasClickAction()).performScrollTo().performClick()
+            compose.waitUntil(10_000) { !model.computing && model.display.all != null }
+            compose.onNodeWithContentDescription("选择统计周期").assertIsDisplayed()
+            compose.onNodeWithText(dev.usagetime.core.durationText(app.millis)).assertIsDisplayed()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            compose.runOnIdle { assertEquals(app.app, model.display.report!!.apps.single().app) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToKey("bucket-heading")
+            tab("按时间").assertIsSelected()
+            tab("按时长").performClick()
+            compose.onNodeWithContentDescription("返回应用列表").performClick()
+            compose.onNodeWithText("单应用趋势").assertDoesNotExist()
+            tab("按时间").assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).assertIsDisplayed()
+            compose.runOnIdle { assertSame(ranking, model.display) }
+        }
+    }
+
+    @Test fun detailSortOnlyReordersRowsAndComparisonTargetsTheOpenedApp() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS30); model.navigate(Destination.Apps) }
+        compose.waitUntil(10_000) { !model.computing && !model.busy && model.display.report != null }
+        compose.runOnIdle { model.move(-1) }
+        compose.waitUntil(10_000) { !model.computing && model.display.report != null }
+        compose.runOnIdle { model.openApp("com.tencent.mm") }
+        compose.waitUntil(10_000) { !model.computing && model.display.all != null }
+        val data = compose.runOnIdle { model.display }
+        val buckets = data.report!!.buckets
+        val peak = buckets.asReversed().maxBy { it.millis }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToKey("bucket-heading")
+        tab("按时间").assertIsSelected()
+        val latestTop = compose.onNodeWithText(buckets.last().label).fetchSemanticsNode().boundsInRoot.top
+        tab("按时长").performClick()
+        tab("按时长").assertIsSelected()
+        assertEquals(latestTop, compose.onNodeWithText(peak.label).fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.runOnIdle { assertSame(data, model.display); assertFalse(model.computing) }
+        tab("按时间").performClick()
+        assertEquals(latestTop, compose.onNodeWithText(buckets.last().label).fetchSemanticsNode().boundsInRoot.top, 1f)
+        list.performScrollToKey("app-stats")
+        compose.onNodeWithText("对比历史 ›").performClick()
+        compose.runOnIdle {
+            assertEquals(Destination.Compare, model.selection.destination)
+            assertEquals("com.tencent.mm", model.selection.compareApp)
+            assertFalse(model.selection.detail)
+            assertNull(model.parentAppList)
+        }
+    }
+
+    @Test fun detailSuspendsSearchAndRestoresTheFilteredListWithCategoryEdits() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS30); model.navigate(Destination.Apps) }
+        compose.waitUntil(10_000) { !model.computing && !model.busy && model.display.report != null }
+        tab("按名称").performClick()
+        val search = compose.onNode(hasSetTextAction())
+        search.performScrollTo().performClick().performTextInput("com.tencent.mm")
+        compose.onNodeWithText("找到 1 个应用").assertIsDisplayed()
+        compose.onNode(hasText("微信") and hasClickAction()).performScrollTo().performClick()
+        compose.waitUntil(10_000) { !model.computing && model.display.all != null }
+        search.assertDoesNotExist()
+        tab("按名称").assertDoesNotExist()
+        compose.onNodeWithContentDescription("选择统计周期").assertIsDisplayed()
+        compose.onNodeWithText("分类：社交 · 修改").performScrollTo().performClick()
+        compose.onNodeWithText("学习").performScrollTo().performClick()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        search.assertIsNotFocused().assertTextContains("com.tencent.mm")
+        tab("按名称").assertIsSelected()
+        compose.onNodeWithText("找到 1 个应用").assertIsDisplayed()
+        compose.onNodeWithText("· 学习", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("清除搜索").performClick()
+        compose.onNodeWithText("7 个应用").assertExists()
+        compose.runOnIdle { assertNull(model.parentAppList) }
+    }
+
+    @Test fun detailBackRestoresSelectedCategoryUntilLeavingAnalysis() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS7) }
+        tab("分析").performClick()
+        tab("分类分布").performClick()
+        compose.waitUntil(10_000) { !model.computing && !model.busy && model.display.report != null }
+        compose.onNodeWithText("社交").performScrollTo().performClick()
+        compose.onNode(hasText("微信") and hasClickAction()).performScrollTo().performClick()
+        compose.onNodeWithContentDescription("返回分类分布").assertExists()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        tab("分类分布").assertIsSelected()
+        compose.onNodeWithText("返回分类分布").assertIsDisplayed()
+        compose.onNode(hasText("微信") and hasClickAction()).assertIsDisplayed()
+        tab("总览").performClick()
+        tab("分析").performClick()
+        compose.onNodeWithText("返回分类分布").assertDoesNotExist()
+        compose.onNodeWithText("应用累计用时").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun detailBackRestoresOriginAndCancelsObsoleteLoads() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS30) }
+        for (origin in listOf(Destination.Overview, Destination.Apps, Destination.Compare)) {
+            compose.runOnIdle { model.navigate(origin) }
+            compose.waitUntil(10_000) { !model.busy && !model.computing && model.display.report != null }
+            val parent = compose.runOnIdle { model.display }
+            val previous = compose.runOnIdle { model.selection }
+            compose.runOnIdle {
+                model.openApp("com.tencent.mm")
+                assertEquals(origin, model.detailOrigin)
+                assertNull(model.display.report)
+                model.navigate(model.detailOrigin)
+                assertFalse(model.computing)
+                assertSame(parent, model.display)
+                assertEquals(previous, model.selection)
+            }
+            compose.runOnIdle { assertSame(parent, model.display); model.openApp("com.tencent.mm") }
+            compose.waitUntil(10_000) { !model.computing && model.display.all != null }
+            val label = if (origin == Destination.Apps) "返回应用列表" else "返回${origin.title}"
+            compose.onNodeWithContentDescription(label).performClick()
+            compose.runOnIdle {
+                assertEquals(previous, model.selection)
+                assertSame(parent, model.display)
+            }
+        }
+    }
+
+    @Test fun detailMetricChangeRejectsTheOldReport() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS7) }
+        compose.waitUntil(10_000) { !model.computing && !model.busy && model.display.report != null }
+        val original = compose.runOnIdle { model.display }
+        val changed = dev.usagetime.core.UsageMetric.entries.first { it != model.selection.metric }
+        compose.runOnIdle {
+            model.openApp("com.tencent.mm")
+            model.change { it.copy(metric = changed) }
+            model.navigate(model.detailOrigin)
+            assertEquals(changed, model.selection.metric)
+            assertNull(model.display.report)
+        }
+        compose.waitUntil(10_000) { !model.computing && model.display.report != null }
+        compose.runOnIdle { assertNotSame(original, model.display); assertNull(model.display.all) }
+    }
+
     @Test fun demoStatisticsDetailsAndComparison(){
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
         compose.runOnIdle { model.useDemo(true); model.period(Period.DAYS7) }
@@ -141,6 +303,36 @@ class UsageFlowTest {
             compose.runOnIdle { assertEquals(0, model.selection.page) }
         } finally {
             compose.runOnIdle { model.showDesktopData(originallyEnabled) }
+        }
+    }
+
+    @Test fun allHistoryChartFollowsDayWeekAndMonthControls() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[UsageModel::class.java] }
+        compose.runOnIdle { model.useDemo(true); model.period(Period.ALL) }
+        val chart = compose.onNode(hasContentDescription("柱状图", substring = true))
+        fun checkGrain(grain: Grain) {
+            compose.waitUntil(10_000) {
+                model.selection.grain == grain && !model.busy && !model.computing &&
+                    model.display.report != null && model.overviewCache.snapshot().any { (key, insights) ->
+                        key.period == Period.ALL && key.demo && key.grain == grain &&
+                            key.window == model.display.report?.window && insights.trend != null
+                    }
+            }
+            val count = compose.runOnIdle { model.display.report!!.buckets.size }
+            val range = chart.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].range
+            assertEquals(grain.label, count - 1f, range.endInclusive, 0f)
+            if (grain == Grain.DAY) compose.onNodeWithText("定位峰值 ›").assertExists()
+        }
+        checkGrain(Grain.MONTH)
+        for (grain in listOf(Grain.DAY, Grain.WEEK, Grain.MONTH, Grain.DAY)) {
+            compose.onNodeWithText(grain.label).performScrollTo().performClick()
+            checkGrain(grain)
+        }
+        compose.onNodeWithText("定位峰值 ›").performClick()
+        val selected = chart.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current.toInt()
+        compose.runOnIdle {
+            val buckets = model.display.report!!.buckets
+            assertEquals(buckets.maxOf { it.millis }, buckets[selected].millis)
         }
     }
 

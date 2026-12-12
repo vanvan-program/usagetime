@@ -2,6 +2,7 @@ package dev.usagetime.app.data
 
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
+import android.app.usage.UsageStats
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,7 @@ import java.time.ZoneId
 import android.os.UserManager
 import androidx.room.*
 import dev.usagetime.core.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1016,7 +1018,13 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
             }
         }
         if (result == COLLECTION_SAVED && !preferences.getBoolean("system-history-imported", false)) {
-            runCatching { importSystemHistory(manual = false) }
+            try {
+                importSystemHistory()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                android.util.Log.w("UsageTimeSync", "System history unavailable, retrying on the next collection")
+            }
         }
     }}
     data class SystemHistoryImportResult(
@@ -1035,7 +1043,13 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
      * Imports Android UsageStatsManager INTERVAL_DAILY summaries strictly older than any local
      * detailed events on this device, stored as durable SYSTEM_STATS seals without touching local detail.
      */
-    suspend fun importSystemHistory(manual: Boolean = false): SystemHistoryImportResult = withContext(Dispatchers.IO) {
+    internal suspend fun importSystemHistory(
+        manual: Boolean = false,
+        queryDaily: (Long, Long) -> List<UsageStats>? = { start, end ->
+            context.getSystemService(UsageStatsManager::class.java)
+                .queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
+        }
+    ): SystemHistoryImportResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!permitted()) {
                 return@withLock SystemHistoryImportResult(0, dualHistory.totalSystemHistoryDays(), null, null)
@@ -1054,10 +1068,8 @@ class UsageStore(private val context:Context,databaseName:String="usage-history.
                 Dates.date(cutoffDayStart, zone).minusDays(SystemHistoryImport.MAX_LOOKBACK_DAYS),
                 zone
             )
-            val manager = context.getSystemService(UsageStatsManager::class.java)
-            val rawStats = runCatching {
-                manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, lookbackStart, cutoffDayStart).orEmpty()
-            }.getOrDefault(emptyList())
+            val rawStats = queryDaily(lookbackStart, cutoffDayStart)
+                ?: throw SyncUnavailable("系统暂时无法提供按天记录，请稍后重试")
             val buckets = rawStats.map { stat ->
                 SystemUsageBucket(
                     app = stat.packageName.orEmpty(),
