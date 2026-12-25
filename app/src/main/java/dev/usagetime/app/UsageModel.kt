@@ -247,7 +247,12 @@ class UsageModel(application:Application,val store:dev.usagetime.app.data.UsageS
         display=DisplayData(first=display.first,last=display.last)
         reload()
     }
-    fun enableRecording(value:Boolean){recording=value;store.recording=value;if(value)refresh()}
+    fun enableRecording(value: Boolean) {
+        recording = value
+        store.recording = value
+        UsageTimeApplication.schedule(getApplication())
+        if (value) refresh()
+    }
     fun label(pkg:String):String{labelTick;return demoNames[pkg]?:store.cachedLabel(pkg)?:pkg.substringAfterLast('.')}
     fun releaseIconCache() { iconCache.evictAll(); missingIcons.evictAll(); overviewCache.evictAll() }
     fun cachedIcon(pkg:String)=iconCache[pkg]?.bitmap

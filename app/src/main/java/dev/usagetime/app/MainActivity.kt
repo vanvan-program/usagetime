@@ -74,6 +74,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.usagetime.app.data.UsageTrigger
 import dev.usagetime.core.ClockSampling
 import dev.usagetime.core.Dates
 import dev.usagetime.core.Period
@@ -131,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         observe(Signal.STOP)
+        if (!isChangingConfigurations) UsageTimeApplication.catchUp(this, UsageTrigger.AFTER_EXIT)
         super.onStop()
     }
 

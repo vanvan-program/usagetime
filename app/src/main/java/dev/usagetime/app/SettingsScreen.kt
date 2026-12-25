@@ -26,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import dev.usagetime.app.data.COLLECTION_INTERVAL_MINUTES
+import dev.usagetime.app.data.EXIT_DELAY_MINUTES
 import dev.usagetime.core.UsageMetric
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -99,7 +101,7 @@ internal fun SettingsScreen(
                     HindsightDivider()
                     SettingRow(
                         title = "自动补记",
-                        subtitle = "后台约每 30 分钟补记，实际时间由系统调度",
+                        subtitle = "每 $COLLECTION_INTERVAL_MINUTES 分钟安排一次。离开应用约 $EXIT_DELAY_MINUTES 分钟后、开机解锁和更新后也会尝试补记。系统可能延后执行。",
                         modifier = Modifier.toggleable(value = model.recording, role = Role.Switch, onValueChange = model::enableRecording),
                         trailing = { Switch(checked = model.recording, onCheckedChange = null, colors = hindsightSwitchColors()) }
                     )
@@ -111,7 +113,9 @@ internal fun SettingsScreen(
                         onClick = onPermission
                     )
                     HindsightDivider()
-                    BackgroundSettingsRows { model.message = "请在系统设置中打开用时记的应用信息" }
+                    BackgroundSettingsRows(model.recording, model.permitted) {
+                        model.message = "请在系统设置中打开用时记的应用信息"
+                    }
                 }
             }
             SettingsSection.Sync -> {

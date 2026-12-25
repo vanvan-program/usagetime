@@ -1,64 +1,87 @@
 package dev.usagetime.app.data
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UsageWorkSchedulerTest {
     private val calls = mutableListOf<String>()
-    private val scheduler = UsageWorkScheduler({ calls += "periodic" }, { calls += "catch-up" })
+    private var recording = true
+    private val scheduler = UsageWorkScheduler(
+        enqueuePeriodic = { calls += "periodic" },
+        enqueueCatchUp = { calls += it.name },
+        recording = { recording },
+        cancel = { calls += "cancel" },
+    )
 
-    @Test fun startupSchedulesOnlyPeriodicWork() {
+    @Test fun startupSchedulesOnlyPeriodicWork() = runBlocking {
         scheduler.schedule()
         assertEquals(listOf("periodic"), calls)
     }
 
-    @Test fun explicitCatchUpDoesNotReschedulePeriodicWork() {
+    @Test fun explicitCatchUpDoesNotReschedulePeriodicWork() = runBlocking {
         scheduler.catchUp()
-        assertEquals(listOf("catch-up"), calls)
+        assertEquals(listOf("CATCH_UP"), calls)
     }
 
-    @Test fun bootSchedulesBeforeCatchUp() = assertBroadcast("android.intent.action.BOOT_COMPLETED")
-    @Test fun packageReplacementSchedulesBeforeCatchUp() = assertBroadcast("android.intent.action.MY_PACKAGE_REPLACED")
-    @Test fun unlockSchedulesBeforeCatchUp() = assertBroadcast("android.intent.action.USER_UNLOCKED")
+    @Test fun bootAndUpgradeScheduleBeforeCatchUp() = runBlocking {
+        scheduler.onBroadcast("android.intent.action.BOOT_COMPLETED")
+        scheduler.onBroadcast("android.intent.action.MY_PACKAGE_REPLACED")
+        assertEquals(listOf("periodic", "BOOT", "periodic", "UPDATE"), calls)
+    }
 
-    @Test fun nullActionIsIgnored() {
-        scheduler.onBroadcast(null)
+    @Test fun screenOffOnlyRequestsCatchUpWhenDue() = runBlocking {
+        scheduler.onBroadcast("android.intent.action.SCREEN_OFF")
+        assertEquals(listOf("SCREEN_OFF"), calls)
+        assertTrue(screenOffDue(null, 1000L))
+        assertFalse(screenOffDue(2000L, 121999L))
+        assertTrue(screenOffDue(2000L, 122000L))
+    }
+
+    @Test fun pausedRecordingCancelsJobsAndIgnoresBroadcastsUntilEnabled() = runBlocking {
+        recording = false
+        scheduler.schedule()
+        scheduler.onBroadcast("android.intent.action.SCREEN_OFF")
+        scheduler.onBroadcast("android.intent.action.BOOT_COMPLETED")
+        scheduler.catchUp(UsageTrigger.AFTER_EXIT)
+        scheduler.catchUp()
+        recording = true
+        scheduler.schedule()
+        assertEquals(listOf("cancel", "cancel", "periodic"), calls)
+    }
+
+    @Test fun unrelatedActionsAreIgnored() = runBlocking {
+        listOf(null, "", "android.intent.action.LOCKED_BOOT_COMPLETED", "android.intent.action.SCREEN_ON",
+            "android.intent.action.PACKAGE_REPLACED", "android.intent.action.USER_UNLOCKED").forEach {
+            scheduler.onBroadcast(it)
+        }
         assertEquals(emptyList<String>(), calls)
     }
 
-    @Test fun unrelatedActionsAreIgnored() {
-        listOf("", "android.intent.action.LOCKED_BOOT_COMPLETED", "android.intent.action.SCREEN_ON",
-            "android.intent.action.PACKAGE_REPLACED").forEach(scheduler::onBroadcast)
-        assertEquals(emptyList<String>(), calls)
-    }
-
-    @Test fun repeatedBroadcastsStillReachWorkManagerForKeepCoalescing() {
-        repeat(2) { scheduler.onBroadcast("android.intent.action.USER_UNLOCKED") }
-        assertEquals(listOf("periodic", "catch-up", "periodic", "catch-up"), calls)
+    @Test fun repeatedBroadcastsReachWorkManagerForKeepCoalescing() = runBlocking {
+        repeat(2) { scheduler.onBroadcast("android.intent.action.BOOT_COMPLETED") }
+        assertEquals(listOf("periodic", "BOOT", "periodic", "BOOT"), calls)
     }
 
     @Test fun periodicFailurePropagatesAndSkipsCatchUp() {
         val failure = IllegalStateException("unavailable")
-        val failing = UsageWorkScheduler({ throw failure }, { calls += "catch-up" })
+        val failing = UsageWorkScheduler({ throw failure }, { calls += it.name }, { true }, {})
         assertSame(failure, assertThrows(IllegalStateException::class.java) {
-            failing.onBroadcast("android.intent.action.USER_UNLOCKED")
+            runBlocking { failing.onBroadcast("android.intent.action.BOOT_COMPLETED") }
         })
         assertEquals(emptyList<String>(), calls)
     }
 
     @Test fun catchUpFailurePropagatesAfterPeriodicScheduling() {
         val failure = IllegalStateException("unavailable")
-        val failing = UsageWorkScheduler({ calls += "periodic" }, { throw failure })
+        val failing = UsageWorkScheduler({ calls += "periodic" }, { throw failure }, { true }, {})
         assertSame(failure, assertThrows(IllegalStateException::class.java) {
-            failing.onBroadcast("android.intent.action.USER_UNLOCKED")
+            runBlocking { failing.onBroadcast("android.intent.action.BOOT_COMPLETED") }
         })
         assertEquals(listOf("periodic"), calls)
-    }
-
-    private fun assertBroadcast(action: String) {
-        scheduler.onBroadcast(action)
-        assertEquals(listOf("periodic", "catch-up"), calls)
     }
 }

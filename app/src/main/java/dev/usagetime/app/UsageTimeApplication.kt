@@ -1,7 +1,11 @@
 package dev.usagetime.app
 
 import android.app.Application
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.work.Configuration
 import dev.usagetime.app.data.*
 import dev.usagetime.app.sync.ApkDownloader
@@ -16,6 +20,7 @@ class UsageTimeApplication:Application(), Configuration.Provider {
     val observationScope=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.IO)
     private val lazyStore = lazy { UsageStore(this) }
     val store by lazyStore
+    internal val usageScheduler by lazy { usageWorkScheduler(this) }
     @Volatile private var visibilityGeneration = 0L
 
     internal fun activityVisible() { visibilityGeneration++ }
@@ -30,8 +35,11 @@ class UsageTimeApplication:Application(), Configuration.Provider {
     }
     override fun onCreate(){
         super.onCreate()
+        // SCREEN_OFF is delivered only to a registered receiver while this process is alive.
+        ContextCompat.registerReceiver(this, RescheduleReceiver(), IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        schedule(this)
         observationScope.launch{
-            schedule(this@UsageTimeApplication)
             runCatching {
                 dev.usagetime.app.sync.PhoneSyncSettings.schedule(
                     this@UsageTimeApplication,
@@ -43,11 +51,22 @@ class UsageTimeApplication:Application(), Configuration.Provider {
         }
     }
     companion object {
-        fun catchUp(context:android.content.Context){
-            usageWorkScheduler(context).catchUp()
+        fun catchUp(context: android.content.Context) = catchUp(context, UsageTrigger.CATCH_UP)
+
+        internal fun catchUp(context: android.content.Context, trigger: UsageTrigger) {
+            val app = context.applicationContext as UsageTimeApplication
+            app.observationScope.launch {
+                runCatching { app.usageScheduler.catchUp(trigger) }
+                    .onFailure { Log.w("UsageTimeSync", "Unable to enqueue catch-up", it) }
+            }
         }
-        fun schedule(context:android.content.Context){
-            usageWorkScheduler(context).schedule()
+
+        fun schedule(context: android.content.Context) {
+            val app = context.applicationContext as UsageTimeApplication
+            app.observationScope.launch {
+                runCatching { app.usageScheduler.schedule() }
+                    .onFailure { Log.w("UsageTimeSync", "Unable to schedule collection", it) }
+            }
         }
     }
 }
